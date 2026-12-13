@@ -1,0 +1,132 @@
+package com.kisisel.autovideo
+
+import android.app.Presentation
+import android.content.Context
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.Display
+import android.view.MotionEvent
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.car.app.AppManager
+import androidx.car.app.CarContext
+import androidx.car.app.Screen
+import androidx.car.app.SurfaceCallback
+import androidx.car.app.SurfaceContainer
+import androidx.car.app.model.Action
+import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.Template
+import androidx.car.app.navigation.model.NavigationTemplate
+
+class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
+
+    private var virtualDisplay: VirtualDisplay? = null
+    private var presentation: VideoPresentation? = null
+
+    init {
+        carContext.getCarService(AppManager::class.java).setSurfaceCallback(object : SurfaceCallback {
+            override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
+                val surface = surfaceContainer.surface ?: return
+                val width = surfaceContainer.width
+                val height = surfaceContainer.height
+                val dpi = surfaceContainer.dpi
+
+                if (width <= 0 || height <= 0) return
+
+                val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+                virtualDisplay = displayManager.createVirtualDisplay(
+                    "AutoVideoDisplay",
+                    width,
+                    height,
+                    dpi,
+                    surface,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+                )
+
+                virtualDisplay?.display?.let { display ->
+                    presentation = VideoPresentation(carContext, display)
+                    presentation?.show()
+                }
+            }
+
+            override fun onClick(x: Float, y: Float) {
+                presentation?.sendTouch(x, y)
+            }
+
+            override fun onScroll(distanceX: Float, distanceY: Float) {
+                presentation?.sendScroll(distanceX, distanceY)
+            }
+
+            override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
+                presentation?.dismiss()
+                presentation = null
+                virtualDisplay?.release()
+                virtualDisplay = null
+            }
+        })
+    }
+
+    override fun onGetTemplate(): Template {
+        return NavigationTemplate.Builder()
+            .setActionStrip(
+                ActionStrip.Builder()
+                    .addAction(
+                        Action.Builder()
+                            .setTitle("Ana Sayfa")
+                            .setOnClickListener {
+                                presentation?.loadHome()
+                            }
+                            .build()
+                    )
+                    .build()
+            )
+            .build()
+    }
+
+    private class VideoPresentation(context: Context, display: Display) : Presentation(context, display) {
+        private lateinit var webView: WebView
+
+        override fun onCreate(savedInstanceState: Bundle?) {
+            super.onCreate(savedInstanceState)
+            webView = WebView(context).apply {
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.mediaPlaybackRequiresUserGesture = false
+                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                settings.userAgentString =
+                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+
+                webViewClient = WebViewClient()
+                webChromeClient = WebChromeClient()
+                loadUrl("https://m.youtube.com")
+            }
+            setContentView(webView)
+        }
+
+        fun loadHome() {
+            if (::webView.isInitialized) {
+                webView.loadUrl("https://m.youtube.com")
+            }
+        }
+
+        fun sendTouch(x: Float, y: Float) {
+            if (!::webView.isInitialized) return
+            val now = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
+            val up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, x, y, 0)
+            webView.dispatchTouchEvent(down)
+            webView.dispatchTouchEvent(up)
+            down.recycle()
+            up.recycle()
+        }
+
+        fun sendScroll(distanceX: Float, distanceY: Float) {
+            if (!::webView.isInitialized) return
+            webView.scrollBy(distanceX.toInt(), distanceY.toInt())
+        }
+    }
+}
