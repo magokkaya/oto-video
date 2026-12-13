@@ -2,6 +2,7 @@ package com.kisisel.autovideo
 
 import android.app.Presentation
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
@@ -232,6 +233,7 @@ class VideoPlayerScreen(
             cookieManager.setAcceptCookie(true)
 
             webView = WebView(context).apply {
+                setBackgroundColor(Color.BLACK)
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.databaseEnabled = true
@@ -246,7 +248,17 @@ class VideoPlayerScreen(
 
                 cookieManager.setAcceptThirdPartyCookies(this, true)
 
-                webViewClient = WebViewClient()
+                webViewClient = object : WebViewClient() {
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        view?.scrollTo(0, 0)
+                    }
+
+                    override fun onPageFinished(view: WebView?, url: String?) {
+                        super.onPageFinished(view, url)
+                        view?.invalidate()
+                    }
+                }
                 webChromeClient = object : WebChromeClient() {
                     override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
                         if (view == null) return
@@ -296,6 +308,7 @@ class VideoPlayerScreen(
         fun goBack() {
             if (exitFullScreen()) return
             if (::webView.isInitialized && webView.canGoBack()) {
+                webView.stopLoading()
                 webView.goBack()
             }
         }
@@ -303,6 +316,7 @@ class VideoPlayerScreen(
         fun loadUrlDirect(url: String) {
             exitFullScreen()
             if (::webView.isInitialized) {
+                webView.stopLoading()
                 webView.loadUrl(url)
             }
         }
@@ -311,6 +325,7 @@ class VideoPlayerScreen(
             exitFullScreen()
             if (::webView.isInitialized && query.isNotBlank()) {
                 val encoded = Uri.encode(query)
+                webView.stopLoading()
                 webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
             }
         }
@@ -326,6 +341,7 @@ class VideoPlayerScreen(
                 !input.contains(" ") && input.contains(".") -> "https://$input"
                 else -> "https://www.google.com/search?q=${Uri.encode(input)}"
             }
+            webView.stopLoading()
             webView.loadUrl(targetUrl)
         }
 
