@@ -15,7 +15,7 @@ class AutoVideoService : CarAppService() {
     override fun onCreateSession(): Session {
         return object : Session() {
             override fun onCreateScreen(intent: Intent): Screen {
-                return VideoPlayerScreen(carContext)
+                return MainMenuScreen(carContext)
             }
         }
     }
