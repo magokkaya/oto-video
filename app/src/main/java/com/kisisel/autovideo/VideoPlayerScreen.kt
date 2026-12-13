@@ -4,6 +4,7 @@ import android.app.Presentation
 import android.content.Context
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.Display
@@ -19,6 +20,7 @@ import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.NavigationTemplate
 
@@ -76,6 +78,16 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
                 ActionStrip.Builder()
                     .addAction(
                         Action.Builder()
+                            .setTitle("Ara")
+                            .setOnClickListener {
+                                screenManager.push(VideoSearchScreen(carContext) { query ->
+                                    presentation?.searchYoutube(query)
+                                })
+                            }
+                            .build()
+                    )
+                    .addAction(
+                        Action.Builder()
                             .setTitle("Ana Sayfa")
                             .setOnClickListener {
                                 presentation?.loadHome()
@@ -85,6 +97,26 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
                     .build()
             )
             .build()
+    }
+
+    private class VideoSearchScreen(
+        carContext: CarContext,
+        private val onQuerySubmitted: (String) -> Unit
+    ) : Screen(carContext) {
+        override fun onGetTemplate(): Template {
+            return SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
+                override fun onSearchTextChanged(searchText: String) {}
+
+                override fun onSearchSubmitted(searchText: String) {
+                    onQuerySubmitted(searchText)
+                    screenManager.pop()
+                }
+            })
+                .setHeaderAction(Action.BACK)
+                .setSearchHint("YouTube'da ara...")
+                .setShowKeyboardByDefault(true)
+                .build()
+        }
     }
 
     private class VideoPresentation(context: Context, display: Display) : Presentation(context, display) {
@@ -110,6 +142,13 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
         fun loadHome() {
             if (::webView.isInitialized) {
                 webView.loadUrl("https://m.youtube.com")
+            }
+        }
+
+        fun searchYoutube(query: String) {
+            if (::webView.isInitialized && query.isNotBlank()) {
+                val encoded = Uri.encode(query)
+                webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
             }
         }
 
