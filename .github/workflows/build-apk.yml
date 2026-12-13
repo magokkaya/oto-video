@@ -1,4 +1,4 @@
-name: Otomatik APK Derleyici
+name: Android Release APK Derle
 
 on:
   push:
@@ -10,25 +10,51 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Depo Kodlarini Cek
+      - name: Depoyu Klonla
         uses: actions/checkout@v4
 
-      - name: JDK 17 Kurulumu
+      - name: JDK 17 Kur
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Gradle Kurulumu
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+      - name: Gradle İzinlerini Ayarla
+        run: chmod +x gradlew
 
-      - name: APK Derle
-        run: gradle assembleDebug
+      - name: Release APK Derle
+        run: ./gradlew assembleRelease
 
-      - name: APK Dosyasini Indirilebilir Yap
+      - name: Keystore Oluştur ve APK'yı İmzala
+        run: |
+          RAW_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          echo "Bulunan APK: $RAW_APK"
+          
+          keytool -genkeypair -v \
+            -keystore oto-release.jks \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -alias otovideo \
+            -storepass 123456 \
+            -keypass 123456 \
+            -dname "CN=OtoVideo, OU=Mobile, O=Personal, L=Kayseri, S=TR, C=TR"
+
+          BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -n 1)
+          $BUILD_TOOLS/zipalign -v -p 4 "$RAW_APK" aligned-release.apk
+          $BUILD_TOOLS/apksigner sign \
+            --ks oto-release.jks \
+            --ks-key-alias otovideo \
+            --ks-pass pass:123456 \
+            --key-pass pass:123456 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out OtoVideo-Release.apk \
+            aligned-release.apk
+
+      - name: İmzalı Release APK'yı Yükle
         uses: actions/upload-artifact@v4
         with:
-          name: OtoVideo-Debug-APK
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: OtoVideo-Release-APK
+          path: OtoVideo-Release.apk
