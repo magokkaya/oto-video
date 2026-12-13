@@ -19,9 +19,6 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Android SDK Kurulumu
-        uses: android-actions/setup-android@v3
-
       - name: Gradle Kurulumu ve APK Derleme
         uses: gradle/actions/setup-gradle@v4
         with:
