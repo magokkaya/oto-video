@@ -19,11 +19,13 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Gradle Kurulumu ve APK Derleme
+      - name: Gradle Kurulumu
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
-          arguments: assembleDebug
+
+      - name: APK Derle
+        run: gradle assembleDebug
 
       - name: APK Dosyasini Indirilebilir Yap
         uses: actions/upload-artifact@v4
