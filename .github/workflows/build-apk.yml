@@ -19,11 +19,8 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Gradle İzinlerini Ayarla
-        run: chmod +x gradlew
-
       - name: Release APK Derle
-        run: ./gradlew assembleRelease
+        run: gradle assembleRelease
 
       - name: Keystore Oluştur ve APK'yı İmzala
         run: |
