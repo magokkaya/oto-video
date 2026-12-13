@@ -2,6 +2,7 @@ package com.kisisel.autovideo
 
 import android.app.Presentation
 import android.content.Context
+import android.graphics.Color
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.net.Uri
@@ -9,11 +10,14 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.Display
 import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
@@ -130,10 +134,17 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
     }
 
     private class VideoPresentation(context: Context, display: Display) : Presentation(context, display) {
+        private lateinit var rootContainer: FrameLayout
         private lateinit var webView: WebView
+        private var customView: View? = null
+        private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
+
+            rootContainer = FrameLayout(context).apply {
+                setBackgroundColor(Color.BLACK)
+            }
 
             val cookieManager = CookieManager.getInstance()
             cookieManager.setAcceptCookie(true)
@@ -150,25 +161,68 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
                 cookieManager.setAcceptThirdPartyCookies(this, true)
 
                 webViewClient = WebViewClient()
-                webChromeClient = WebChromeClient()
+                webChromeClient = object : WebChromeClient() {
+                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                        if (view == null) return
+                        if (customView != null) {
+                            callback?.onCustomViewHidden()
+                            return
+                        }
+                        customView = view
+                        customViewCallback = callback
+                        webView.visibility = View.GONE
+                        rootContainer.addView(
+                            view,
+                            FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        )
+                    }
+
+                    override fun onHideCustomView() {
+                        exitFullScreen()
+                    }
+                }
                 loadUrl("https://m.youtube.com")
             }
-            setContentView(webView)
+
+            rootContainer.addView(
+                webView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+            setContentView(rootContainer)
+        }
+
+        private fun exitFullScreen(): Boolean {
+            val view = customView ?: return false
+            rootContainer.removeView(view)
+            customView = null
+            customViewCallback?.onCustomViewHidden()
+            customViewCallback = null
+            webView.visibility = View.VISIBLE
+            return true
         }
 
         fun goBack() {
+            if (exitFullScreen()) return
             if (::webView.isInitialized && webView.canGoBack()) {
                 webView.goBack()
             }
         }
 
         fun loadHome() {
+            exitFullScreen()
             if (::webView.isInitialized) {
                 webView.loadUrl("https://m.youtube.com")
             }
         }
 
         fun searchYoutube(query: String) {
+            exitFullScreen()
             if (::webView.isInitialized && query.isNotBlank()) {
                 val encoded = Uri.encode(query)
                 webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
@@ -176,19 +230,21 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
         }
 
         fun sendTouch(x: Float, y: Float) {
-            if (!::webView.isInitialized) return
+            val targetView: View = customView ?: if (::webView.isInitialized) webView else return
             val now = SystemClock.uptimeMillis()
             val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
             val up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, x, y, 0)
-            webView.dispatchTouchEvent(down)
-            webView.dispatchTouchEvent(up)
+            targetView.dispatchTouchEvent(down)
+            targetView.dispatchTouchEvent(up)
             down.recycle()
             up.recycle()
         }
 
         fun sendScroll(distanceX: Float, distanceY: Float) {
-            if (!::webView.isInitialized) return
-            webView.scrollBy(distanceX.toInt(), distanceY.toInt())
+            if (customView != null) return
+            if (::webView.isInitialized) {
+                webView.scrollBy(distanceX.toInt(), distanceY.toInt())
+            }
         }
     }
 }
