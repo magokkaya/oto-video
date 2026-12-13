@@ -69,7 +69,8 @@ class VideoPlayerScreen(
 
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: VideoPresentation? = null
-    private val initialUrl = if (isBrowserMode) "https://www.google.com" else "https://m.youtube.com"
+    private var currentUrl: String = if (isBrowserMode) "https://www.google.com" else "https://m.youtube.com"
+    private var pendingUrl: String? = null
 
     init {
         carContext.getCarService(AppManager::class.java).setSurfaceCallback(object : SurfaceCallback {
@@ -80,6 +81,10 @@ class VideoPlayerScreen(
                 val dpi = surfaceContainer.dpi
 
                 if (width <= 0 || height <= 0) return
+
+                val urlToLoad = pendingUrl ?: currentUrl
+                pendingUrl = null
+                currentUrl = urlToLoad
 
                 val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
                 virtualDisplay = displayManager.createVirtualDisplay(
@@ -92,7 +97,9 @@ class VideoPlayerScreen(
                 )
 
                 virtualDisplay?.display?.let { display ->
-                    presentation = VideoPresentation(carContext, display, initialUrl)
+                    presentation = VideoPresentation(carContext, display, urlToLoad) { loadedUrl ->
+                        currentUrl = loadedUrl
+                    }
                     presentation?.show()
                 }
             }
@@ -145,7 +152,12 @@ class VideoPlayerScreen(
                                     carContext,
                                     hint = "Site adresi (orn: twitch.tv) veya arama..."
                                 ) { input ->
-                                    presentation?.navigateToBrowserInput(input)
+                                    val target = buildBrowserUrl(input)
+                                    if (target != null) {
+                                        pendingUrl = target
+                                        currentUrl = target
+                                        presentation?.loadUrlDirect(target)
+                                    }
                                 }
                             )
                         }
@@ -155,7 +167,8 @@ class VideoPlayerScreen(
                     Action.Builder()
                         .setTitle("Google")
                         .setOnClickListener {
-                            presentation?.loadUrlDirect("https://www.google.com")
+                            currentUrl = "https://www.google.com"
+                            presentation?.loadUrlDirect(currentUrl)
                         }
                         .build()
                 )
@@ -170,7 +183,12 @@ class VideoPlayerScreen(
                                     carContext,
                                     hint = "YouTube'da ara..."
                                 ) { query ->
-                                    presentation?.searchYoutube(query)
+                                    if (query.isNotBlank()) {
+                                        val target = "https://m.youtube.com/results?search_query=${Uri.encode(query.trim())}"
+                                        pendingUrl = target
+                                        currentUrl = target
+                                        presentation?.loadUrlDirect(target)
+                                    }
                                 }
                             )
                         }
@@ -180,7 +198,8 @@ class VideoPlayerScreen(
                     Action.Builder()
                         .setTitle("Ana Sayfa")
                         .setOnClickListener {
-                            presentation?.loadUrlDirect("https://m.youtube.com")
+                            currentUrl = "https://m.youtube.com"
+                            presentation?.loadUrlDirect(currentUrl)
                         }
                         .build()
                 )
@@ -189,6 +208,16 @@ class VideoPlayerScreen(
         return NavigationTemplate.Builder()
             .setActionStrip(stripBuilder.build())
             .build()
+    }
+
+    private fun buildBrowserUrl(rawInput: String): String? {
+        val input = rawInput.trim()
+        if (input.isEmpty()) return null
+        return when {
+            input.startsWith("http://") || input.startsWith("https://") -> input
+            !input.contains(" ") && input.contains(".") -> "https://$input"
+            else -> "https://www.google.com/search?q=${Uri.encode(input)}"
+        }
     }
 
     private class InputSearchScreen(
@@ -215,7 +244,8 @@ class VideoPlayerScreen(
     private class VideoPresentation(
         context: Context,
         display: Display,
-        private val startUrl: String
+        private val startUrl: String,
+        private val onUrlChanged: (String) -> Unit
     ) : Presentation(context, display) {
         private lateinit var rootContainer: FrameLayout
         private lateinit var webView: WebView
@@ -234,6 +264,7 @@ class VideoPlayerScreen(
 
             webView = WebView(context).apply {
                 setBackgroundColor(Color.BLACK)
+                visibility = View.INVISIBLE
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
                 settings.databaseEnabled = true
@@ -251,12 +282,30 @@ class VideoPlayerScreen(
                 webViewClient = object : WebViewClient() {
                     override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                         super.onPageStarted(view, url, favicon)
+                        if (customView == null) {
+                            view?.visibility = View.INVISIBLE
+                        }
                         view?.scrollTo(0, 0)
+                        if (url != null) {
+                            onUrlChanged(url)
+                        }
+                    }
+
+                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                        super.onPageCommitVisible(view, url)
+                        if (customView == null) {
+                            view?.visibility = View.VISIBLE
+                        }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        view?.invalidate()
+                        if (customView == null) {
+                            view?.visibility = View.VISIBLE
+                        }
+                        if (url != null) {
+                            onUrlChanged(url)
+                        }
                     }
                 }
                 webChromeClient = object : WebChromeClient() {
@@ -308,6 +357,7 @@ class VideoPlayerScreen(
         fun goBack() {
             if (exitFullScreen()) return
             if (::webView.isInitialized && webView.canGoBack()) {
+                webView.visibility = View.INVISIBLE
                 webView.stopLoading()
                 webView.goBack()
             }
@@ -316,33 +366,10 @@ class VideoPlayerScreen(
         fun loadUrlDirect(url: String) {
             exitFullScreen()
             if (::webView.isInitialized) {
+                webView.visibility = View.INVISIBLE
                 webView.stopLoading()
                 webView.loadUrl(url)
             }
-        }
-
-        fun searchYoutube(query: String) {
-            exitFullScreen()
-            if (::webView.isInitialized && query.isNotBlank()) {
-                val encoded = Uri.encode(query)
-                webView.stopLoading()
-                webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
-            }
-        }
-
-        fun navigateToBrowserInput(rawInput: String) {
-            exitFullScreen()
-            if (!::webView.isInitialized) return
-            val input = rawInput.trim()
-            if (input.isEmpty()) return
-
-            val targetUrl = when {
-                input.startsWith("http://") || input.startsWith("https://") -> input
-                !input.contains(" ") && input.contains(".") -> "https://$input"
-                else -> "https://www.google.com/search?q=${Uri.encode(input)}"
-            }
-            webView.stopLoading()
-            webView.loadUrl(targetUrl)
         }
 
         fun sendTouch(x: Float, y: Float) {
