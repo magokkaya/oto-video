@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -28,7 +29,6 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -89,7 +89,7 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
         }
 
         override fun onClick(x: Float, y: Float) {
-            menuPresentation?.sendTouch(x, y)
+            menuPresentation?.handleTouch(x, y)
         }
 
         override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
@@ -151,6 +151,8 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
     ) : Presentation(context, display) {
 
         private lateinit var rootLayout: FrameLayout
+        private lateinit var ytCard: TextView
+        private lateinit var webCard: TextView
 
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
@@ -187,7 +189,7 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
             }
             rootLayout.addView(overlay)
 
-            // Yatay arac ekrani duzeni (Sol: Amblem + Baslik, Sag: Butonlar)
+            // Yatay arac ekrani duzeni
             val contentRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -233,7 +235,7 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
 
             contentRow.addView(leftCol)
 
-            // Sag Taraf: Mod Butonlari
+            // Sag Taraf: Mod Butonlari (TextView tabanli kartlar - kesin dokunma algilama)
             val rightCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -245,57 +247,69 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
                 setColor(Color.parseColor("#E50914"))
                 cornerRadius = 22f
             }
-            val ytBtn = Button(context).apply {
+            ytCard = TextView(context).apply {
                 text = "▶   YouTube Aç"
-                textSize = 16f
-                isAllCaps = false
+                textSize = 17f
+                gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 typeface = Typeface.DEFAULT_BOLD
                 background = ytBg
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    84
+                    88
                 ).apply {
                     bottomMargin = 20
                 }
                 setOnClickListener { onSelectYoutube() }
             }
-            rightCol.addView(ytBtn)
+            rightCol.addView(ytCard)
 
             val webBg = GradientDrawable().apply {
                 setColor(Color.argb(225, 32, 36, 44))
                 setStroke(2, Color.argb(140, 255, 255, 255))
                 cornerRadius = 22f
             }
-            val webBtn = Button(context).apply {
+            webCard = TextView(context).apply {
                 text = "🌐   Web Tarayıcı"
-                textSize = 16f
-                isAllCaps = false
+                textSize = 17f
+                gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
                 typeface = Typeface.DEFAULT_BOLD
                 background = webBg
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    84
+                    88
                 )
                 setOnClickListener { onSelectBrowser() }
             }
-            rightCol.addView(webBtn)
+            rightCol.addView(webCard)
 
             contentRow.addView(rightCol)
             rootLayout.addView(contentRow)
             setContentView(rootLayout)
         }
 
-        fun sendTouch(x: Float, y: Float) {
-            if (!::rootLayout.isInitialized) return
-            val now = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
-            val up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, x, y, 0)
-            rootLayout.dispatchTouchEvent(down)
-            rootLayout.dispatchTouchEvent(up)
-            down.recycle()
-            up.recycle()
+        fun handleTouch(x: Float, y: Float) {
+            val touchX = x.toInt()
+            val touchY = y.toInt()
+
+            if (::ytCard.isInitialized) {
+                val ytRect = Rect()
+                ytCard.getGlobalVisibleRect(ytRect)
+                if (ytRect.contains(touchX, touchY)) {
+                    onSelectYoutube()
+                    return
+                }
+            }
+
+            if (::webCard.isInitialized) {
+                val webRect = Rect()
+                webCard.getGlobalVisibleRect(webRect)
+                if (webRect.contains(touchX, touchY)) {
+                    onSelectBrowser()
+                    return
+                }
+            }
         }
 
         private fun createCarEmblem(size: Int): Bitmap {
