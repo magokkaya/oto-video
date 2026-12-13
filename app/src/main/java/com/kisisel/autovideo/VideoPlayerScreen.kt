@@ -9,6 +9,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.Display
 import android.view.MotionEvent
+import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -64,6 +65,7 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
             }
 
             override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
+                CookieManager.getInstance().flush()
                 presentation?.dismiss()
                 presentation = null
                 virtualDisplay?.release()
@@ -76,6 +78,14 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
         return NavigationTemplate.Builder()
             .setActionStrip(
                 ActionStrip.Builder()
+                    .addAction(
+                        Action.Builder()
+                            .setTitle("Geri")
+                            .setOnClickListener {
+                                presentation?.goBack()
+                            }
+                            .build()
+                    )
                     .addAction(
                         Action.Builder()
                             .setTitle("Ara")
@@ -124,19 +134,32 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
 
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
+
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+
             webView = WebView(context).apply {
                 settings.javaScriptEnabled = true
                 settings.domStorageEnabled = true
+                settings.databaseEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 settings.userAgentString =
-                    "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+                    "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+                cookieManager.setAcceptThirdPartyCookies(this, true)
 
                 webViewClient = WebViewClient()
                 webChromeClient = WebChromeClient()
                 loadUrl("https://m.youtube.com")
             }
             setContentView(webView)
+        }
+
+        fun goBack() {
+            if (::webView.isInitialized && webView.canGoBack()) {
+                webView.goBack()
+            }
         }
 
         fun loadHome() {
