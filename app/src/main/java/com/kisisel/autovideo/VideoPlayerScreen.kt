@@ -32,6 +32,8 @@ import androidx.car.app.model.Row
 import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.NavigationTemplate
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 
 class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
     override fun onGetTemplate(): Template {
@@ -71,55 +73,88 @@ class VideoPlayerScreen(
     private var presentation: VideoPresentation? = null
     private var currentUrl: String = if (isBrowserMode) "https://www.google.com" else "https://m.youtube.com"
     private var pendingUrl: String? = null
+    private var isClosing = false
 
-    init {
-        carContext.getCarService(AppManager::class.java).setSurfaceCallback(object : SurfaceCallback {
-            override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
-                val surface = surfaceContainer.surface ?: return
-                val width = surfaceContainer.width
-                val height = surfaceContainer.height
-                val dpi = surfaceContainer.dpi
+    private val surfaceCallback = object : SurfaceCallback {
+        override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
+            if (isClosing) return
+            val surface = surfaceContainer.surface ?: return
+            val width = surfaceContainer.width
+            val height = surfaceContainer.height
+            val dpi = surfaceContainer.dpi
 
-                if (width <= 0 || height <= 0) return
+            if (width <= 0 || height <= 0) return
 
-                val urlToLoad = pendingUrl ?: currentUrl
-                pendingUrl = null
-                currentUrl = urlToLoad
+            releaseDisplayAndPresentation()
 
-                val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-                virtualDisplay = displayManager.createVirtualDisplay(
-                    "AutoVideoDisplay",
-                    width,
-                    height,
-                    dpi,
-                    surface,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-                )
+            val urlToLoad = pendingUrl ?: currentUrl
+            pendingUrl = null
+            currentUrl = urlToLoad
 
-                virtualDisplay?.display?.let { display ->
-                    presentation = VideoPresentation(carContext, display, urlToLoad) { loadedUrl ->
-                        currentUrl = loadedUrl
-                    }
-                    presentation?.show()
+            val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+            virtualDisplay = displayManager.createVirtualDisplay(
+                "AutoVideoDisplay",
+                width,
+                height,
+                dpi,
+                surface,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+            )
+
+            virtualDisplay?.display?.let { display ->
+                presentation = VideoPresentation(carContext, display, urlToLoad) { loadedUrl ->
+                    currentUrl = loadedUrl
                 }
+                presentation?.show()
             }
+        }
 
-            override fun onClick(x: Float, y: Float) {
+        override fun onClick(x: Float, y: Float) {
+            if (!isClosing) {
                 presentation?.sendTouch(x, y)
             }
+        }
 
-            override fun onScroll(distanceX: Float, distanceY: Float) {
+        override fun onScroll(distanceX: Float, distanceY: Float) {
+            if (!isClosing) {
                 presentation?.sendScroll(distanceX, distanceY)
             }
+        }
 
-            override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
-                CookieManager.getInstance().flush()
-                presentation?.dismiss()
-                presentation = null
-                virtualDisplay?.release()
-                virtualDisplay = null
+        override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
+            releaseDisplayAndPresentation()
+        }
+    }
+
+    init {
+        lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onStart(owner: LifecycleOwner) {
+                isClosing = false
+                carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
+            }
+
+            override fun onDestroy(owner: LifecycleOwner) {
+                closeAndReturnToMenu(popScreen = false)
             }
         })
+    }
+
+    private fun releaseDisplayAndPresentation() {
+        CookieManager.getInstance().flush()
+        presentation?.destroyWebView()
+        presentation?.dismiss()
+        presentation = null
+        virtualDisplay?.release()
+        virtualDisplay = null
+    }
+
+    private fun closeAndReturnToMenu(popScreen: Boolean) {
+        isClosing = true
+        carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
+        releaseDisplayAndPresentation()
+        if (popScreen) {
+            screenManager.pop()
+        }
     }
 
     override fun onGetTemplate(): Template {
@@ -128,7 +163,7 @@ class VideoPlayerScreen(
                 Action.Builder()
                     .setTitle("Menu")
                     .setOnClickListener {
-                        screenManager.pop()
+                        closeAndReturnToMenu(popScreen = true)
                     }
                     .build()
             )
@@ -286,24 +321,24 @@ class VideoPlayerScreen(
                             view?.visibility = View.INVISIBLE
                         }
                         view?.scrollTo(0, 0)
-                        if (url != null) {
+                        if (url != null && url != "about:blank") {
                             onUrlChanged(url)
                         }
                     }
 
                     override fun onPageCommitVisible(view: WebView?, url: String?) {
                         super.onPageCommitVisible(view, url)
-                        if (customView == null) {
+                        if (customView == null && url != "about:blank") {
                             view?.visibility = View.VISIBLE
                         }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
-                        if (customView == null) {
+                        if (customView == null && url != "about:blank") {
                             view?.visibility = View.VISIBLE
                         }
-                        if (url != null) {
+                        if (url != null && url != "about:blank") {
                             onUrlChanged(url)
                         }
                     }
@@ -342,6 +377,17 @@ class VideoPlayerScreen(
                 )
             )
             setContentView(rootContainer)
+        }
+
+        fun destroyWebView() {
+            exitFullScreen()
+            if (::webView.isInitialized) {
+                webView.stopLoading()
+                webView.loadUrl("about:blank")
+                webView.onPause()
+                rootContainer.removeView(webView)
+                webView.destroy()
+            }
         }
 
         private fun exitFullScreen(): Boolean {
