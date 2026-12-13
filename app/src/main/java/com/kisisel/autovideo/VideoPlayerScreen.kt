@@ -25,14 +25,50 @@ import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
+import androidx.car.app.model.ItemList
+import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.Row
 import androidx.car.app.model.SearchTemplate
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.NavigationTemplate
 
-class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
+class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
+    override fun onGetTemplate(): Template {
+        val listBuilder = ItemList.Builder()
+            .addItem(
+                Row.Builder()
+                    .setTitle("YouTube")
+                    .addText("Oturum acilmis YouTube oynaticisini baslat")
+                    .setOnClickListener {
+                        screenManager.push(VideoPlayerScreen(carContext, isBrowserMode = false))
+                    }
+                    .build()
+            )
+            .addItem(
+                Row.Builder()
+                    .setTitle("Web Tarayici")
+                    .addText("Google arama ve ozel site adresi (URL) girisi")
+                    .setOnClickListener {
+                        screenManager.push(VideoPlayerScreen(carContext, isBrowserMode = true))
+                    }
+                    .build()
+            )
+
+        return ListTemplate.Builder()
+            .setSingleList(listBuilder.build())
+            .setTitle("Oto Video - Mod Secin")
+            .build()
+    }
+}
+
+class VideoPlayerScreen(
+    carContext: CarContext,
+    private val isBrowserMode: Boolean
+) : Screen(carContext) {
 
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: VideoPresentation? = null
+    private val initialUrl = if (isBrowserMode) "https://www.google.com" else "https://m.youtube.com"
 
     init {
         carContext.getCarService(AppManager::class.java).setSurfaceCallback(object : SurfaceCallback {
@@ -55,7 +91,7 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
                 )
 
                 virtualDisplay?.display?.let { display ->
-                    presentation = VideoPresentation(carContext, display)
+                    presentation = VideoPresentation(carContext, display, initialUrl)
                     presentation?.show()
                 }
             }
@@ -79,42 +115,84 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
     }
 
     override fun onGetTemplate(): Template {
-        return NavigationTemplate.Builder()
-            .setActionStrip(
-                ActionStrip.Builder()
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("Geri")
-                            .setOnClickListener {
-                                presentation?.goBack()
-                            }
-                            .build()
-                    )
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("Ara")
-                            .setOnClickListener {
-                                screenManager.push(VideoSearchScreen(carContext) { query ->
-                                    presentation?.searchYoutube(query)
-                                })
-                            }
-                            .build()
-                    )
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("Ana Sayfa")
-                            .setOnClickListener {
-                                presentation?.loadHome()
-                            }
-                            .build()
-                    )
+        val stripBuilder = ActionStrip.Builder()
+            .addAction(
+                Action.Builder()
+                    .setTitle("Menu")
+                    .setOnClickListener {
+                        screenManager.pop()
+                    }
                     .build()
             )
+            .addAction(
+                Action.Builder()
+                    .setTitle("Geri")
+                    .setOnClickListener {
+                        presentation?.goBack()
+                    }
+                    .build()
+            )
+
+        if (isBrowserMode) {
+            stripBuilder
+                .addAction(
+                    Action.Builder()
+                        .setTitle("Git / Ara")
+                        .setOnClickListener {
+                            screenManager.push(
+                                InputSearchScreen(
+                                    carContext,
+                                    hint = "Site adresi (orn: twitch.tv) veya arama..."
+                                ) { input ->
+                                    presentation?.navigateToBrowserInput(input)
+                                }
+                            )
+                        }
+                        .build()
+                )
+                .addAction(
+                    Action.Builder()
+                        .setTitle("Google")
+                        .setOnClickListener {
+                            presentation?.loadUrlDirect("https://www.google.com")
+                        }
+                        .build()
+                )
+        } else {
+            stripBuilder
+                .addAction(
+                    Action.Builder()
+                        .setTitle("Ara")
+                        .setOnClickListener {
+                            screenManager.push(
+                                InputSearchScreen(
+                                    carContext,
+                                    hint = "YouTube'da ara..."
+                                ) { query ->
+                                    presentation?.searchYoutube(query)
+                                }
+                            )
+                        }
+                        .build()
+                )
+                .addAction(
+                    Action.Builder()
+                        .setTitle("Ana Sayfa")
+                        .setOnClickListener {
+                            presentation?.loadUrlDirect("https://m.youtube.com")
+                        }
+                        .build()
+                )
+        }
+
+        return NavigationTemplate.Builder()
+            .setActionStrip(stripBuilder.build())
             .build()
     }
 
-    private class VideoSearchScreen(
+    private class InputSearchScreen(
         carContext: CarContext,
+        private val hint: String,
         private val onQuerySubmitted: (String) -> Unit
     ) : Screen(carContext) {
         override fun onGetTemplate(): Template {
@@ -127,13 +205,17 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
                 }
             })
                 .setHeaderAction(Action.BACK)
-                .setSearchHint("YouTube'da ara...")
+                .setSearchHint(hint)
                 .setShowKeyboardByDefault(true)
                 .build()
         }
     }
 
-    private class VideoPresentation(context: Context, display: Display) : Presentation(context, display) {
+    private class VideoPresentation(
+        context: Context,
+        display: Display,
+        private val startUrl: String
+    ) : Presentation(context, display) {
         private lateinit var rootContainer: FrameLayout
         private lateinit var webView: WebView
         private var customView: View? = null
@@ -154,6 +236,10 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
                 settings.domStorageEnabled = true
                 settings.databaseEnabled = true
                 settings.mediaPlaybackRequiresUserGesture = false
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
                 settings.cacheMode = WebSettings.LOAD_DEFAULT
                 settings.userAgentString =
                     "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -184,7 +270,7 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
                         exitFullScreen()
                     }
                 }
-                loadUrl("https://m.youtube.com")
+                loadUrl(startUrl)
             }
 
             rootContainer.addView(
@@ -214,10 +300,10 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
             }
         }
 
-        fun loadHome() {
+        fun loadUrlDirect(url: String) {
             exitFullScreen()
             if (::webView.isInitialized) {
-                webView.loadUrl("https://m.youtube.com")
+                webView.loadUrl(url)
             }
         }
 
@@ -227,6 +313,20 @@ class VideoPlayerScreen(carContext: CarContext) : Screen(carContext) {
                 val encoded = Uri.encode(query)
                 webView.loadUrl("https://m.youtube.com/results?search_query=$encoded")
             }
+        }
+
+        fun navigateToBrowserInput(rawInput: String) {
+            exitFullScreen()
+            if (!::webView.isInitialized) return
+            val input = rawInput.trim()
+            if (input.isEmpty()) return
+
+            val targetUrl = when {
+                input.startsWith("http://") || input.startsWith("https://") -> input
+                !input.contains(" ") && input.contains(".") -> "https://$input"
+                else -> "https://www.google.com/search?q=${Uri.encode(input)}"
+            }
+            webView.loadUrl(targetUrl)
         }
 
         fun sendTouch(x: Float, y: Float) {
