@@ -16,8 +16,14 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
 import android.view.Gravity
@@ -161,7 +167,6 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
                 setBackgroundColor(Color.BLACK)
             }
 
-            // Arka plan fotografi
             val bgImage = ImageView(context).apply {
                 setImageResource(R.drawable.arkaplan)
                 scaleType = ImageView.ScaleType.CENTER_CROP
@@ -172,7 +177,6 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
             }
             rootLayout.addView(bgImage)
 
-            // Okunabilirlik icin hafif koyu golge katmani
             val overlay = View(context).apply {
                 background = GradientDrawable(
                     GradientDrawable.Orientation.LEFT_RIGHT,
@@ -189,7 +193,6 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
             }
             rootLayout.addView(overlay)
 
-            // Yatay arac ekrani duzeni
             val contentRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -200,7 +203,6 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
                 )
             }
 
-            // Sol Taraf: Amblem ve Baslik
             val leftCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -235,7 +237,6 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
 
             contentRow.addView(leftCol)
 
-            // Sag Taraf: Mod Butonlari (TextView tabanli kartlar - kesin dokunma algilama)
             val rightCol = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
@@ -387,9 +388,187 @@ class VideoPlayerScreen(
 
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: VideoPresentation? = null
+    private var persistentWebView: WebView? = null
     private var currentUrl: String = if (isBrowserMode) "https://www.google.com" else "https://m.youtube.com"
     private var pendingUrl: String? = null
     private var isClosing = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var focusRequest: AudioFocusRequest? = null
+
+    // Sayfa gizlense dahi (AVM kamerasi acildiginda) YouTube/HTML5 videonun durmasini engelleyen script
+    private val antiPauseJs = """
+        (function() {
+            if (window.__otoAntiPauseInstalled) return;
+            window.__otoAntiPauseInstalled = true;
+            window.__otoUserPaused = false;
+            window.__otoLastTouch = 0;
+
+            document.addEventListener('touchstart', function() {
+                window.__otoLastTouch = Date.now();
+            }, true);
+            document.addEventListener('click', function() {
+                window.__otoLastTouch = Date.now();
+            }, true);
+
+            try {
+                Object.defineProperty(document, 'hidden', { get: function() { return false; }, configurable: true });
+                Object.defineProperty(document, 'visibilityState', { get: function() { return 'visible'; }, configurable: true });
+            } catch (e) {}
+
+            document.addEventListener('visibilitychange', function(e) {
+                e.stopImmediatePropagation();
+            }, true);
+
+            var origPause = HTMLMediaElement.prototype.pause;
+            HTMLMediaElement.prototype.pause = function() {
+                var isManual = (Date.now() - window.__otoLastTouch) < 1200;
+                if (isManual) {
+                    window.__otoUserPaused = true;
+                    return origPause.apply(this, arguments);
+                }
+                if (!window.__otoUserPaused && !this.ended) {
+                    return;
+                }
+                return origPause.apply(this, arguments);
+            };
+
+            var origPlay = HTMLMediaElement.prototype.play;
+            HTMLMediaElement.prototype.play = function() {
+                window.__otoUserPaused = false;
+                return origPlay.apply(this, arguments);
+            };
+        })();
+    """.trimIndent()
+
+    private fun requestPersistentAudioFocus() {
+        val audioManager = carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                .build()
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setWillPauseWhenDucked(false)
+                .setAcceptsDelayedFocusGain(true)
+                .setOnAudioFocusChangeListener { focusChange ->
+                    if (focusChange == AudioManager.AUDIOFOCUS_GAIN ||
+                        focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK
+                    ) {
+                        keepWebViewAlive()
+                    }
+                }
+                .build()
+            focusRequest = req
+            audioManager.requestAudioFocus(req)
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.requestAudioFocus(
+                null,
+                AudioManager.STREAM_MUSIC,
+                AudioManager.AUDIOFOCUS_GAIN
+            )
+        }
+    }
+
+    private fun abandonAudioFocus() {
+        val audioManager = carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            focusRequest = null
+        }
+    }
+
+    private fun keepWebViewAlive() {
+        val wv = persistentWebView ?: return
+        wv.onResume()
+        wv.resumeTimers()
+        wv.evaluateJavascript(antiPauseJs, null)
+        wv.evaluateJavascript(
+            "(function(){var v=document.querySelector('video');if(v&&v.paused&&!window.__otoUserPaused&&!v.ended){v.play().catch(function(){});}})();",
+            null
+        )
+    }
+
+    private fun getOrCreateWebView(): WebView {
+        persistentWebView?.let { existing ->
+            (existing.parent as? ViewGroup)?.removeView(existing)
+            return existing
+        }
+
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+
+        val newWebView = object : WebView(carContext.applicationContext) {
+            override fun onWindowVisibilityChanged(visibility: Int) {
+                // Pencere gizlense bile Chromium motoruna her zaman VISIBLE sinyali gonder
+                super.onWindowVisibilityChanged(View.VISIBLE)
+            }
+        }.apply {
+            setBackgroundColor(Color.BLACK)
+            visibility = View.INVISIBLE
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.databaseEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.loadWithOverviewMode = true
+            settings.useWideViewPort = true
+            settings.builtInZoomControls = true
+            settings.displayZoomControls = false
+            settings.cacheMode = WebSettings.LOAD_DEFAULT
+            settings.userAgentString =
+                "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+            cookieManager.setAcceptThirdPartyCookies(this, true)
+
+            webViewClient = object : WebViewClient() {
+                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (presentation?.hasCustomView() != true) {
+                        view?.visibility = View.INVISIBLE
+                    }
+                    view?.scrollTo(0, 0)
+                    if (url != null && url != "about:blank") {
+                        currentUrl = url
+                    }
+                    view?.evaluateJavascript(antiPauseJs, null)
+                }
+
+                override fun onPageCommitVisible(view: WebView?, url: String?) {
+                    super.onPageCommitVisible(view, url)
+                    if (presentation?.hasCustomView() != true && url != "about:blank") {
+                        view?.visibility = View.VISIBLE
+                    }
+                    view?.evaluateJavascript(antiPauseJs, null)
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (presentation?.hasCustomView() != true && url != "about:blank") {
+                        view?.visibility = View.VISIBLE
+                    }
+                    if (url != null && url != "about:blank") {
+                        currentUrl = url
+                    }
+                    view?.evaluateJavascript(antiPauseJs, null)
+                }
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                    if (view == null) return
+                    presentation?.showCustomView(view, callback) ?: callback?.onCustomViewHidden()
+                }
+
+                override fun onHideCustomView() {
+                    presentation?.exitFullScreen()
+                }
+            }
+        }
+
+        persistentWebView = newWebView
+        return newWebView
+    }
 
     private val surfaceCallback = object : SurfaceCallback {
         override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
@@ -401,11 +580,14 @@ class VideoPlayerScreen(
 
             if (width <= 0 || height <= 0) return
 
-            releaseDisplayAndPresentation()
+            detachDisplayOnly()
+            requestPersistentAudioFocus()
 
-            val urlToLoad = pendingUrl ?: currentUrl
+            val isFirstInit = (persistentWebView == null)
+            val webView = getOrCreateWebView()
+
+            val targetAfterSearch = pendingUrl
             pendingUrl = null
-            currentUrl = urlToLoad
 
             val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
             virtualDisplay = displayManager.createVirtualDisplay(
@@ -418,10 +600,21 @@ class VideoPlayerScreen(
             )
 
             virtualDisplay?.display?.let { display ->
-                presentation = VideoPresentation(carContext, display, urlToLoad) { loadedUrl ->
-                    currentUrl = loadedUrl
-                }
+                presentation = VideoPresentation(carContext, display, webView)
                 presentation?.show()
+
+                if (isFirstInit) {
+                    val initial = targetAfterSearch ?: currentUrl
+                    currentUrl = initial
+                    webView.loadUrl(initial)
+                } else if (targetAfterSearch != null) {
+                    currentUrl = targetAfterSearch
+                    webView.visibility = View.INVISIBLE
+                    webView.loadUrl(targetAfterSearch)
+                } else {
+                    webView.visibility = View.VISIBLE
+                    keepWebViewAlive()
+                }
             }
         }
 
@@ -438,7 +631,13 @@ class VideoPlayerScreen(
         }
 
         override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
-            releaseDisplayAndPresentation()
+            // Sinyal / AVM kamerasi acildiginda WebView'i uyutmadan yuzeyi ayir ve arka planda canli tut
+            detachDisplayOnly()
+            if (!isClosing) {
+                keepWebViewAlive()
+                mainHandler.postDelayed({ if (!isClosing) keepWebViewAlive() }, 120)
+                mainHandler.postDelayed({ if (!isClosing) keepWebViewAlive() }, 400)
+            }
         }
     }
 
@@ -446,6 +645,7 @@ class VideoPlayerScreen(
         lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
                 isClosing = false
+                requestPersistentAudioFocus()
                 carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
             }
 
@@ -455,19 +655,38 @@ class VideoPlayerScreen(
         })
     }
 
-    private fun releaseDisplayAndPresentation() {
+    private fun detachDisplayOnly() {
         CookieManager.getInstance().flush()
-        presentation?.destroyWebView()
+        presentation?.detachWebView()
         presentation?.dismiss()
         presentation = null
         virtualDisplay?.release()
         virtualDisplay = null
+        if (!isClosing) {
+            persistentWebView?.onResume()
+            persistentWebView?.resumeTimers()
+        }
+    }
+
+    private fun destroyPersistentWebView() {
+        mainHandler.removeCallbacksAndMessages(null)
+        CookieManager.getInstance().flush()
+        persistentWebView?.let { wv ->
+            wv.stopLoading()
+            wv.loadUrl("about:blank")
+            wv.onPause()
+            (wv.parent as? ViewGroup)?.removeView(wv)
+            wv.destroy()
+        }
+        persistentWebView = null
     }
 
     private fun closeAndReturnToMenu(popScreen: Boolean) {
         isClosing = true
+        abandonAudioFocus()
         carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
-        releaseDisplayAndPresentation()
+        detachDisplayOnly()
+        destroyPersistentWebView()
         if (popScreen) {
             screenManager.pop()
         }
@@ -487,7 +706,14 @@ class VideoPlayerScreen(
                 Action.Builder()
                     .setTitle("Geri")
                     .setOnClickListener {
-                        presentation?.goBack()
+                        if (presentation?.exitFullScreen() == true) return@setOnClickListener
+                        persistentWebView?.let { wv ->
+                            if (wv.canGoBack()) {
+                                wv.visibility = View.INVISIBLE
+                                wv.stopLoading()
+                                wv.goBack()
+                            }
+                        }
                     }
                     .build()
             )
@@ -507,7 +733,12 @@ class VideoPlayerScreen(
                                     if (target != null) {
                                         pendingUrl = target
                                         currentUrl = target
-                                        presentation?.loadUrlDirect(target)
+                                        presentation?.exitFullScreen()
+                                        persistentWebView?.let { wv ->
+                                            wv.visibility = View.INVISIBLE
+                                            wv.stopLoading()
+                                            wv.loadUrl(target)
+                                        }
                                     }
                                 }
                             )
@@ -519,7 +750,12 @@ class VideoPlayerScreen(
                         .setTitle("Google")
                         .setOnClickListener {
                             currentUrl = "https://www.google.com"
-                            presentation?.loadUrlDirect(currentUrl)
+                            presentation?.exitFullScreen()
+                            persistentWebView?.let { wv ->
+                                wv.visibility = View.INVISIBLE
+                                wv.stopLoading()
+                                wv.loadUrl(currentUrl)
+                            }
                         }
                         .build()
                 )
@@ -538,7 +774,12 @@ class VideoPlayerScreen(
                                         val target = "https://m.youtube.com/results?search_query=${Uri.encode(query.trim())}"
                                         pendingUrl = target
                                         currentUrl = target
-                                        presentation?.loadUrlDirect(target)
+                                        presentation?.exitFullScreen()
+                                        persistentWebView?.let { wv ->
+                                            wv.visibility = View.INVISIBLE
+                                            wv.stopLoading()
+                                            wv.loadUrl(target)
+                                        }
                                     }
                                 }
                             )
@@ -550,7 +791,12 @@ class VideoPlayerScreen(
                         .setTitle("Ana Sayfa")
                         .setOnClickListener {
                             currentUrl = "https://m.youtube.com"
-                            presentation?.loadUrlDirect(currentUrl)
+                            presentation?.exitFullScreen()
+                            persistentWebView?.let { wv ->
+                                wv.visibility = View.INVISIBLE
+                                wv.stopLoading()
+                                wv.loadUrl(currentUrl)
+                            }
                         }
                         .build()
                 )
@@ -595,11 +841,9 @@ class VideoPlayerScreen(
     private class VideoPresentation(
         context: Context,
         display: Display,
-        private val startUrl: String,
-        private val onUrlChanged: (String) -> Unit
+        private val webView: WebView
     ) : Presentation(context, display) {
         private lateinit var rootContainer: FrameLayout
-        private lateinit var webView: WebView
         private var customView: View? = null
         private var customViewCallback: WebChromeClient.CustomViewCallback? = null
 
@@ -610,81 +854,7 @@ class VideoPlayerScreen(
                 setBackgroundColor(Color.BLACK)
             }
 
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(true)
-
-            webView = WebView(context).apply {
-                setBackgroundColor(Color.BLACK)
-                visibility = View.INVISIBLE
-                settings.javaScriptEnabled = true
-                settings.domStorageEnabled = true
-                settings.databaseEnabled = true
-                settings.mediaPlaybackRequiresUserGesture = false
-                settings.loadWithOverviewMode = true
-                settings.useWideViewPort = true
-                settings.builtInZoomControls = true
-                settings.displayZoomControls = false
-                settings.cacheMode = WebSettings.LOAD_DEFAULT
-                settings.userAgentString =
-                    "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-
-                cookieManager.setAcceptThirdPartyCookies(this, true)
-
-                webViewClient = object : WebViewClient() {
-                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                        super.onPageStarted(view, url, favicon)
-                        if (customView == null) {
-                            view?.visibility = View.INVISIBLE
-                        }
-                        view?.scrollTo(0, 0)
-                        if (url != null && url != "about:blank") {
-                            onUrlChanged(url)
-                        }
-                    }
-
-                    override fun onPageCommitVisible(view: WebView?, url: String?) {
-                        super.onPageCommitVisible(view, url)
-                        if (customView == null && url != "about:blank") {
-                            view?.visibility = View.VISIBLE
-                        }
-                    }
-
-                    override fun onPageFinished(view: WebView?, url: String?) {
-                        super.onPageFinished(view, url)
-                        if (customView == null && url != "about:blank") {
-                            view?.visibility = View.VISIBLE
-                        }
-                        if (url != null && url != "about:blank") {
-                            onUrlChanged(url)
-                        }
-                    }
-                }
-                webChromeClient = object : WebChromeClient() {
-                    override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                        if (view == null) return
-                        if (customView != null) {
-                            callback?.onCustomViewHidden()
-                            return
-                        }
-                        customView = view
-                        customViewCallback = callback
-                        webView.visibility = View.GONE
-                        rootContainer.addView(
-                            view,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        )
-                    }
-
-                    override fun onHideCustomView() {
-                        exitFullScreen()
-                    }
-                }
-                loadUrl(startUrl)
-            }
-
+            (webView.parent as? ViewGroup)?.removeView(webView)
             rootContainer.addView(
                 webView,
                 FrameLayout.LayoutParams(
@@ -695,18 +865,33 @@ class VideoPlayerScreen(
             setContentView(rootContainer)
         }
 
-        fun destroyWebView() {
+        fun hasCustomView(): Boolean = customView != null
+
+        fun showCustomView(view: View, callback: WebChromeClient.CustomViewCallback?) {
+            if (customView != null) {
+                callback?.onCustomViewHidden()
+                return
+            }
+            customView = view
+            customViewCallback = callback
+            webView.visibility = View.GONE
+            rootContainer.addView(
+                view,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+
+        fun detachWebView() {
             exitFullScreen()
-            if (::webView.isInitialized) {
-                webView.stopLoading()
-                webView.loadUrl("about:blank")
-                webView.onPause()
+            if (::rootContainer.isInitialized) {
                 rootContainer.removeView(webView)
-                webView.destroy()
             }
         }
 
-        private fun exitFullScreen(): Boolean {
+        fun exitFullScreen(): Boolean {
             val view = customView ?: return false
             rootContainer.removeView(view)
             customView = null
@@ -716,26 +901,8 @@ class VideoPlayerScreen(
             return true
         }
 
-        fun goBack() {
-            if (exitFullScreen()) return
-            if (::webView.isInitialized && webView.canGoBack()) {
-                webView.visibility = View.INVISIBLE
-                webView.stopLoading()
-                webView.goBack()
-            }
-        }
-
-        fun loadUrlDirect(url: String) {
-            exitFullScreen()
-            if (::webView.isInitialized) {
-                webView.visibility = View.INVISIBLE
-                webView.stopLoading()
-                webView.loadUrl(url)
-            }
-        }
-
         fun sendTouch(x: Float, y: Float) {
-            val targetView: View = customView ?: if (::webView.isInitialized) webView else return
+            val targetView: View = customView ?: webView
             val now = SystemClock.uptimeMillis()
             val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
             val up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, x, y, 0)
@@ -747,9 +914,7 @@ class VideoPlayerScreen(
 
         fun sendScroll(distanceX: Float, distanceY: Float) {
             if (customView != null) return
-            if (::webView.isInitialized) {
-                webView.scrollBy(distanceX.toInt(), distanceY.toInt())
-            }
+            webView.scrollBy(distanceX.toInt(), distanceY.toInt())
         }
     }
 }
