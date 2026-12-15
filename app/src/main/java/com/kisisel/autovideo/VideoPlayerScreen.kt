@@ -294,7 +294,7 @@ class MainMenuScreen(carContext: CarContext) : Screen(carContext) {
                 cornerRadius = 20f
             }
             tvCard = TextView(context).apply {
-                text = "📺   Canlı TV (IPTV)"
+                text = "📺   Canlı TV"
                 textSize = 16f
                 gravity = Gravity.CENTER
                 setTextColor(Color.WHITE)
@@ -451,7 +451,7 @@ class VideoPlayerScreen(
     private var currentUrl: String = when (mode) {
         PlayerMode.BROWSER -> "https://www.google.com"
         PlayerMode.YOUTUBE -> "https://m.youtube.com"
-        PlayerMode.IPTV -> "https://iptv.local/"
+        PlayerMode.IPTV -> "https://tv-trt1.medya.trt.com.tr/"
     }
     private var pendingUrl: String? = null
     private var isClosing = false
@@ -502,6 +502,7 @@ class VideoPlayerScreen(
         })();
     """.trimIndent()
 
+    // Sade, tam ekran video + tek dokunusla acilan sade kanal listesi
     private fun buildIptvHtml(): String = """
         <!DOCTYPE html>
         <html lang="tr">
@@ -511,38 +512,44 @@ class VideoPlayerScreen(
         <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
         <style>
             * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
-            body { background: #090b10; color: #fff; font-family: system-ui, -apple-system, sans-serif; display: flex; height: 100vh; overflow: hidden; }
-            #playerWrap { flex: 1; position: relative; background: #000; display: flex; align-items: center; justify-content: center; }
-            video { width: 100%; height: 100%; object-fit: contain; background: #000; }
-            #hud { position: absolute; top: 14px; left: 16px; right: 16px; display: flex; justify-content: space-between; align-items: center; pointer-events: none; }
-            #nowTitle { background: rgba(12, 15, 22, 0.82); border: 1px solid rgba(255,255,255,0.18); padding: 8px 16px; border-radius: 12px; font-size: 16px; font-weight: 700; }
-            #fsHint { background: rgba(29, 78, 216, 0.85); padding: 8px 14px; border-radius: 12px; font-size: 13px; font-weight: 600; }
-            #sidebar { width: 290px; background: #11151f; border-left: 1px solid rgba(255,255,255,0.12); display: flex; flex-direction: column; }
-            body.fullscreen #sidebar { display: none; }
-            #sideHeader { padding: 14px 16px; font-size: 15px; font-weight: 700; background: #171c29; border-bottom: 1px solid rgba(255,255,255,0.1); display: flex; justify-content: space-between; align-items: center; }
-            #list { flex: 1; overflow-y: auto; padding: 10px; }
-            .ch { width: 100%; text-align: left; background: #1a2030; color: #f3f4f6; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 16px 14px; margin-bottom: 10px; font-size: 17px; font-weight: 700; display: flex; align-items: center; justify-content: space-between; }
+            html, body { width: 100%; height: 100%; background: #000; color: #fff; font-family: system-ui, -apple-system, sans-serif; overflow: hidden; }
+            #vid { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; background: #000; }
+            #titlePill {
+                position: fixed; top: 14px; left: 16px;
+                background: rgba(15, 18, 26, 0.72);
+                padding: 6px 14px; border-radius: 10px;
+                font-size: 14px; font-weight: 700; letter-spacing: 0.3px;
+                pointer-events: none; transition: opacity 0.3s;
+            }
+            #drawer {
+                position: fixed; inset: 0;
+                background: rgba(8, 10, 16, 0.88);
+                display: none; flex-direction: column;
+                padding: 58px 20px 16px 20px;
+                z-index: 20;
+            }
+            #drawer.open { display: flex; }
+            #grid {
+                display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+                overflow-y: auto; flex: 1;
+            }
+            .ch {
+                background: #181d2a; color: #f3f4f6;
+                border: 1px solid rgba(255,255,255,0.12);
+                border-radius: 12px; padding: 14px 10px;
+                font-size: 15px; font-weight: 700; text-align: center;
+            }
             .ch.active { background: #1d4ed8; border-color: #93c5fd; color: #fff; }
-            .badge { font-size: 11px; background: rgba(0,0,0,0.35); padding: 3px 8px; border-radius: 8px; }
         </style>
         </head>
         <body>
-            <div id="playerWrap" onclick="toggleFull()">
-                <video id="vid" autoplay playsinline></video>
-                <div id="hud">
-                    <div id="nowTitle">TRT 1 HD</div>
-                    <div id="fsHint">Tam Ekran İçin Videoya Dokun</div>
-                </div>
-            </div>
-            <div id="sidebar">
-                <div id="sideHeader">
-                    <span>📺 Canlı Kanallar</span>
-                    <span id="countBadge">12</span>
-                </div>
-                <div id="list"></div>
+            <video id="vid" autoplay playsinline onclick="toggleDrawer()"></video>
+            <div id="titlePill">TRT 1</div>
+            <div id="drawer" onclick="toggleDrawer()">
+                <div id="grid"></div>
             </div>
         <script>
-            const defaultChannels = [
+            let channels = [
                 { name: "TRT 1", url: "https://tv-trt1.medya.trt.com.tr/master.m3u8" },
                 { name: "TRT Haber", url: "https://tv-trthaber.medya.trt.com.tr/master.m3u8" },
                 { name: "TRT Spor", url: "https://tv-trtspor1.medya.trt.com.tr/master.m3u8" },
@@ -557,45 +564,69 @@ class VideoPlayerScreen(
                 { name: "CNBC-e", url: "https://cnbce-live.daioncdn.net/cnbce/cnbce.m3u8" }
             ];
 
-            let channels = [...defaultChannels];
             let activeIdx = 0;
             let hls = null;
+            let pillTimer = null;
             const video = document.getElementById('vid');
+            const drawer = document.getElementById('drawer');
+            const titlePill = document.getElementById('titlePill');
 
-            function renderList() {
-                const list = document.getElementById('list');
-                document.getElementById('countBadge').textContent = channels.length;
-                list.innerHTML = '';
+            function showPill(text) {
+                titlePill.textContent = text;
+                titlePill.style.opacity = '1';
+                clearTimeout(pillTimer);
+                pillTimer = setTimeout(() => { titlePill.style.opacity = '0'; }, 3500);
+            }
+
+            function renderGrid() {
+                const grid = document.getElementById('grid');
+                grid.innerHTML = '';
                 channels.forEach((ch, idx) => {
                     const btn = document.createElement('button');
                     btn.className = 'ch' + (idx === activeIdx ? ' active' : '');
-                    btn.innerHTML = '<span>' + ch.name + '</span><span class="badge">CANLI</span>';
+                    btn.textContent = ch.name;
                     btn.onclick = (e) => {
                         e.stopPropagation();
+                        drawer.classList.remove('open');
                         playChannel(idx);
                     };
-                    list.appendChild(btn);
+                    grid.appendChild(btn);
                 });
             }
+
+            window.toggleDrawer = function() {
+                drawer.classList.toggle('open');
+            };
 
             function playChannel(idx) {
                 activeIdx = idx;
                 const ch = channels[idx];
                 if (!ch) return;
-                document.getElementById('nowTitle').textContent = ch.name;
-                renderList();
+                showPill(ch.name + ' • Yükleniyor...');
+                renderGrid();
 
                 if (hls) {
                     hls.destroy();
                     hls = null;
                 }
 
-                if (window.Hls && Hls.isSupported()) {
-                    hls = new Hls({ maxBufferLength: 15, liveSyncDurationCount: 3 });
+                // Android WebView yerel HLS destegi varsa dogrudan oynat, yoksa hls.js kullan
+                if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                    video.src = ch.url;
+                    video.onloadedmetadata = () => showPill(ch.name);
+                    video.play().catch(() => {});
+                } else if (window.Hls && Hls.isSupported()) {
+                    hls = new Hls({ maxBufferLength: 12, liveSyncDurationCount: 3 });
                     hls.loadSource(ch.url);
                     hls.attachMedia(video);
                     hls.on(Hls.Events.MANIFEST_PARSED, function() {
+                        showPill(ch.name);
                         video.play().catch(() => {});
+                    });
+                    hls.on(Hls.Events.ERROR, function(event, data) {
+                        if (data.fatal) {
+                            showPill(ch.name + ' (Yayın şu an kapalı)');
+                        }
                     });
                 } else {
                     video.src = ch.url;
@@ -603,65 +634,36 @@ class VideoPlayerScreen(
                 }
             }
 
-            function toggleFull() {
-                document.body.classList.toggle('fullscreen');
-                const isFs = document.body.classList.contains('fullscreen');
-                document.getElementById('fsHint').textContent = isFs ? 'Kanal Listesi İçin Dokun' : 'Tam Ekran İçin Videoya Dokun';
-            }
-
             window.loadExternalM3u = function(m3uUrl) {
-                document.getElementById('nowTitle').textContent = 'Liste yükleniyor...';
+                showPill('Liste yükleniyor...');
                 fetch(m3uUrl)
                     .then(r => r.text())
                     .then(txt => {
-                        const parsed = parseM3u(txt);
-                        if (parsed.length > 0) {
-                            channels = parsed;
+                        const lines = txt.split(/\r?\n/);
+                        const res = [];
+                        let name = '';
+                        for (let line of lines) {
+                            line = line.trim();
+                            if (line.startsWith('#EXTINF:')) {
+                                const comma = line.lastIndexOf(',');
+                                name = comma !== -1 ? line.substring(comma + 1).trim() : 'Kanal';
+                            } else if (line.startsWith('http') && line.includes('.m3u8')) {
+                                res.push({ name: name || ('Kanal ' + (res.length + 1)), url: line });
+                                name = '';
+                            }
+                        }
+                        if (res.length > 0) {
+                            channels = res;
                             playChannel(0);
                         } else {
-                            document.getElementById('nowTitle').textContent = 'Kanal bulunamadı';
+                            showPill('Kanal bulunamadı');
                         }
                     })
-                    .catch(() => {
-                        document.getElementById('nowTitle').textContent = 'M3U yüklenemedi';
-                    });
+                    .catch(() => showPill('M3U yüklenemedi'));
             };
 
-            function parseM3u(text) {
-                const lines = text.split(/\r?\n/);
-                const res = [];
-                let pendingName = '';
-                for (let line of lines) {
-                    line = line.trim();
-                    if (line.startsWith('#EXTINF:')) {
-                        const comma = line.lastIndexOf(',');
-                        pendingName = comma !== -1 ? line.substring(comma + 1).trim() : 'Kanal';
-                    } else if (line.startsWith('http') && line.includes('.m3u8')) {
-                        res.push({ name: pendingName || ('Kanal ' + (res.length + 1)), url: line });
-                        pendingName = '';
-                    }
-                }
-                return res;
-            }
-
-            renderList();
+            renderGrid();
             playChannel(0);
-
-            // Arka planda acik kaynakli Turkiye M3U listesinden ek calisan kanallari cek
-            fetch('https://iptv-org.github.io/iptv/countries/tr.m3u')
-                .then(r => r.text())
-                .then(txt => {
-                    const extra = parseM3u(txt);
-                    const existingUrls = new Set(channels.map(c => c.url));
-                    for (const item of extra) {
-                        if (!existingUrls.has(item.url) && channels.length < 45) {
-                            existingUrls.add(item.url);
-                            channels.push(item);
-                        }
-                    }
-                    renderList();
-                })
-                .catch(() => {});
         </script>
         </body>
         </html>
@@ -773,9 +775,9 @@ class VideoPlayerScreen(
             settings.databaseEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            settings.loadWithOverviewMode = true
-            settings.useWideViewPort = true
-            settings.builtInZoomControls = true
+            settings.loadWithOverviewMode = (mode != PlayerMode.IPTV)
+            settings.useWideViewPort = (mode != PlayerMode.IPTV)
+            settings.builtInZoomControls = (mode != PlayerMode.IPTV)
             settings.displayZoomControls = false
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.userAgentString =
@@ -869,376 +871,4 @@ class VideoPlayerScreen(
                 if (isFirstInit) {
                     if (mode == PlayerMode.IPTV) {
                         webView.loadDataWithBaseURL(
-                            "https://iptv.local/",
-                            buildIptvHtml(),
-                            "text/html",
-                            "UTF-8",
-                            null
-                        )
-                    } else {
-                        val initial = targetAfterSearch ?: currentUrl
-                        currentUrl = initial
-                        webView.loadUrl(initial)
-                    }
-                } else if (targetAfterSearch != null) {
-                    if (mode == PlayerMode.IPTV) {
-                        val escaped = targetAfterSearch.replace("'", "\\'")
-                        webView.evaluateJavascript("window.loadExternalM3u && window.loadExternalM3u('$escaped');", null)
-                    } else {
-                        currentUrl = targetAfterSearch
-                        webView.visibility = View.INVISIBLE
-                        webView.loadUrl(targetAfterSearch)
-                    }
-                } else {
-                    webView.visibility = View.VISIBLE
-                    keepWebViewAlive()
-                }
-            }
-        }
-
-        override fun onClick(x: Float, y: Float) {
-            if (!isClosing) {
-                presentation?.sendTouch(x, y)
-            }
-        }
-
-        override fun onScroll(distanceX: Float, distanceY: Float) {
-            if (!isClosing) {
-                presentation?.sendScroll(distanceX, distanceY)
-            }
-        }
-
-        override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
-            if (!isClosing && persistentWebView != null) {
-                attachToBackgroundSurface()
-            }
-            detachDisplayOnly()
-            if (!isClosing) {
-                keepWebViewAlive()
-                mainHandler.postDelayed({ if (!isClosing) keepWebViewAlive() }, 100)
-                mainHandler.postDelayed({ if (!isClosing) keepWebViewAlive() }, 350)
-            }
-        }
-    }
-
-    init {
-        lifecycle.addObserver(object : DefaultLifecycleObserver {
-            override fun onStart(owner: LifecycleOwner) {
-                isClosing = false
-                requestPersistentAudioFocus()
-                carContext.getCarService(AppManager::class.java).setSurfaceCallback(surfaceCallback)
-            }
-
-            override fun onDestroy(owner: LifecycleOwner) {
-                closeAndReturnToMenu(popScreen = false)
-            }
-        })
-    }
-
-    private fun detachDisplayOnly() {
-        CookieManager.getInstance().flush()
-        presentation?.detachWebView()
-        presentation?.dismiss()
-        presentation = null
-        virtualDisplay?.release()
-        virtualDisplay = null
-        if (!isClosing) {
-            persistentWebView?.onResume()
-            persistentWebView?.resumeTimers()
-        }
-    }
-
-    private fun destroyPersistentWebView() {
-        mainHandler.removeCallbacksAndMessages(null)
-        CookieManager.getInstance().flush()
-        persistentWebView?.let { wv ->
-            wv.stopLoading()
-            wv.loadUrl("about:blank")
-            wv.onPause()
-            (wv.parent as? ViewGroup)?.removeView(wv)
-            wv.destroy()
-        }
-        persistentWebView = null
-    }
-
-    private fun closeAndReturnToMenu(popScreen: Boolean) {
-        isClosing = true
-        abandonAudioFocus()
-        carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
-        releaseBackgroundSurface()
-        detachDisplayOnly()
-        destroyPersistentWebView()
-        if (popScreen) {
-            screenManager.pop()
-        }
-    }
-
-    override fun onGetTemplate(): Template {
-        val stripBuilder = ActionStrip.Builder()
-            .addAction(
-                Action.Builder()
-                    .setTitle("Menu")
-                    .setOnClickListener {
-                        closeAndReturnToMenu(popScreen = true)
-                    }
-                    .build()
-            )
-            .addAction(
-                Action.Builder()
-                    .setTitle("Geri")
-                    .setOnClickListener {
-                        if (presentation?.exitFullScreen() == true) return@setOnClickListener
-                        persistentWebView?.let { wv ->
-                            if (wv.canGoBack()) {
-                                wv.visibility = View.INVISIBLE
-                                wv.stopLoading()
-                                wv.goBack()
-                            }
-                        }
-                    }
-                    .build()
-            )
-
-        when (mode) {
-            PlayerMode.BROWSER -> {
-                stripBuilder
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("Git / Ara")
-                            .setOnClickListener {
-                                screenManager.push(
-                                    InputSearchScreen(
-                                        carContext,
-                                        hint = "Site adresi (orn: twitch.tv) veya arama..."
-                                    ) { input ->
-                                        val target = buildBrowserUrl(input)
-                                        if (target != null) {
-                                            pendingUrl = target
-                                            currentUrl = target
-                                            presentation?.exitFullScreen()
-                                            persistentWebView?.let { wv ->
-                                                wv.visibility = View.INVISIBLE
-                                                wv.stopLoading()
-                                                wv.loadUrl(target)
-                                            }
-                                        }
-                                    }
-                                )
-                            }
-                            .build()
-                    )
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("Google")
-                            .setOnClickListener {
-                                currentUrl = "https://www.google.com"
-                                presentation?.exitFullScreen()
-                                persistentWebView?.let { wv ->
-                                    wv.visibility = View.INVISIBLE
-                                    wv.stopLoading()
-                                    wv.loadUrl(currentUrl)
-                                }
-                            }
-                            .build()
-                    )
-            }
-            PlayerMode.YOUTUBE -> {
-                stripBuilder
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("Ara")
-                            .setOnClickListener {
-                                screenManager.push(
-                                    InputSearchScreen(
-                                        carContext,
-                                        hint = "YouTube'da ara..."
-                                    ) { query ->
-                                        if (query.isNotBlank()) {
-                                            val target = "https://m.youtube.com/results?search_query=${Uri.encode(query.trim())}"
-                                            pendingUrl = target
-                                            currentUrl = target
-                                            presentation?.exitFullScreen()
-                                            persistentWebView?.let { wv ->
-                                                wv.visibility = View.INVISIBLE
-                                                wv.stopLoading()
-                                                wv.loadUrl(target)
-                                            }
-                                        }
-                                    }
-                                )
-                            }
-                            .build()
-                    )
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("Ana Sayfa")
-                            .setOnClickListener {
-                                currentUrl = "https://m.youtube.com"
-                                presentation?.exitFullScreen()
-                                persistentWebView?.let { wv ->
-                                    wv.visibility = View.INVISIBLE
-                                    wv.stopLoading()
-                                    wv.loadUrl(currentUrl)
-                                }
-                            }
-                            .build()
-                    )
-            }
-            PlayerMode.IPTV -> {
-                stripBuilder
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("M3U Link")
-                            .setOnClickListener {
-                                screenManager.push(
-                                    InputSearchScreen(
-                                        carContext,
-                                        hint = "Ozel M3U linki yapistirin..."
-                                    ) { urlInput ->
-                                        val clean = urlInput.trim()
-                                        if (clean.startsWith("http")) {
-                                            pendingUrl = clean
-                                            val escaped = clean.replace("'", "\\'")
-                                            persistentWebView?.evaluateJavascript(
-                                                "window.loadExternalM3u && window.loadExternalM3u('$escaped');",
-                                                null
-                                            )
-                                        }
-                                    }
-                                )
-                            }
-                            .build()
-                    )
-                    .addAction(
-                        Action.Builder()
-                            .setTitle("Yenile")
-                            .setOnClickListener {
-                                persistentWebView?.loadDataWithBaseURL(
-                                    "https://iptv.local/",
-                                    buildIptvHtml(),
-                                    "text/html",
-                                    "UTF-8",
-                                    null
-                                )
-                            }
-                            .build()
-                    )
-            }
-        }
-
-        return NavigationTemplate.Builder()
-            .setActionStrip(stripBuilder.build())
-            .build()
-    }
-
-    private fun buildBrowserUrl(rawInput: String): String? {
-        val input = rawInput.trim()
-        if (input.isEmpty()) return null
-        return when {
-            input.startsWith("http://") || input.startsWith("https://") -> input
-            !input.contains(" ") && input.contains(".") -> "https://$input"
-            else -> "https://www.google.com/search?q=${Uri.encode(input)}"
-        }
-    }
-
-    private class InputSearchScreen(
-        carContext: CarContext,
-        private val hint: String,
-        private val onQuerySubmitted: (String) -> Unit
-    ) : Screen(carContext) {
-        override fun onGetTemplate(): Template {
-            return SearchTemplate.Builder(object : SearchTemplate.SearchCallback {
-                override fun onSearchTextChanged(searchText: String) {}
-
-                override fun onSearchSubmitted(searchText: String) {
-                    onQuerySubmitted(searchText)
-                    screenManager.pop()
-                }
-            })
-                .setHeaderAction(Action.BACK)
-                .setSearchHint(hint)
-                .setShowKeyboardByDefault(true)
-                .build()
-        }
-    }
-
-    private class VideoPresentation(
-        context: Context,
-        display: Display,
-        private val webView: WebView
-    ) : Presentation(context, display) {
-        private lateinit var rootContainer: FrameLayout
-        private var customView: View? = null
-        private var customViewCallback: WebChromeClient.CustomViewCallback? = null
-
-        override fun onCreate(savedInstanceState: Bundle?) {
-            super.onCreate(savedInstanceState)
-
-            rootContainer = FrameLayout(context).apply {
-                setBackgroundColor(Color.BLACK)
-            }
-
-            (webView.parent as? ViewGroup)?.removeView(webView)
-            rootContainer.addView(
-                webView,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-            setContentView(rootContainer)
-        }
-
-        fun hasCustomView(): Boolean = customView != null
-
-        fun showCustomView(view: View, callback: WebChromeClient.CustomViewCallback?) {
-            if (customView != null) {
-                callback?.onCustomViewHidden()
-                return
-            }
-            customView = view
-            customViewCallback = callback
-            webView.visibility = View.GONE
-            rootContainer.addView(
-                view,
-                FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
-                )
-            )
-        }
-
-        fun detachWebView() {
-            exitFullScreen()
-            if (::rootContainer.isInitialized) {
-                rootContainer.removeView(webView)
-            }
-        }
-
-        fun exitFullScreen(): Boolean {
-            val view = customView ?: return false
-            rootContainer.removeView(view)
-            customView = null
-            customViewCallback?.onCustomViewHidden()
-            customViewCallback = null
-            webView.visibility = View.VISIBLE
-            return true
-        }
-
-        fun sendTouch(x: Float, y: Float) {
-            val targetView: View = customView ?: webView
-            val now = SystemClock.uptimeMillis()
-            val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
-            val up = MotionEvent.obtain(now, now + 50, MotionEvent.ACTION_UP, x, y, 0)
-            targetView.dispatchTouchEvent(down)
-            targetView.dispatchTouchEvent(up)
-            down.recycle()
-            up.recycle()
-        }
-
-        fun sendScroll(distanceX: Float, distanceY: Float) {
-            if (customView != null) return
-            webView.scrollBy(distanceX.toInt(), distanceY.toInt())
-        }
-    }
-}
+                            "
