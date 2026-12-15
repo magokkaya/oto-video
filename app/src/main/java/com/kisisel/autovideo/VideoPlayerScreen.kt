@@ -502,7 +502,6 @@ class VideoPlayerScreen(
         })();
     """.trimIndent()
 
-    // Sade, tam ekran video + tek dokunusla acilan sade kanal listesi
     private fun buildIptvHtml(): String = """
         <!DOCTYPE html>
         <html lang="tr">
@@ -610,7 +609,6 @@ class VideoPlayerScreen(
                     hls = null;
                 }
 
-                // Android WebView yerel HLS destegi varsa dogrudan oynat, yoksa hls.js kullan
                 if (video.canPlayType('application/vnd.apple.mpegurl')) {
                     video.src = ch.url;
                     video.onloadedmetadata = () => showPill(ch.name);
@@ -703,172 +701,4 @@ class VideoPlayerScreen(
     private fun abandonAudioFocus() {
         val audioManager = carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            focusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-            focusRequest = null
-        }
-    }
-
-    private fun keepWebViewAlive() {
-        val wv = persistentWebView ?: return
-        wv.onResume()
-        wv.resumeTimers()
-        wv.evaluateJavascript(antiPauseJs, null)
-        wv.evaluateJavascript(
-            "(function(){var v=document.querySelector('video');if(v&&v.paused&&!window.__otoUserPaused&&!v.ended){v.play().catch(function(){});}})();",
-            null
-        )
-    }
-
-    private fun attachToBackgroundSurface() {
-        val wv = persistentWebView ?: return
-        if (isClosing) return
-
-        releaseBackgroundSurface()
-
-        val reader = ImageReader.newInstance(2, 2, PixelFormat.RGBA_8888, 2)
-        bgImageReader = reader
-
-        val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-        bgVirtualDisplay = displayManager.createVirtualDisplay(
-            "AutoVideoBgHold",
-            2,
-            2,
-            160,
-            reader.surface,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-        )
-
-        bgVirtualDisplay?.display?.let { display ->
-            bgPresentation = VideoPresentation(carContext, display, wv)
-            bgPresentation?.show()
-        }
-    }
-
-    private fun releaseBackgroundSurface() {
-        bgPresentation?.detachWebView()
-        bgPresentation?.dismiss()
-        bgPresentation = null
-        bgVirtualDisplay?.release()
-        bgVirtualDisplay = null
-        bgImageReader?.close()
-        bgImageReader = null
-    }
-
-    private fun getOrCreateWebView(): WebView {
-        persistentWebView?.let { existing ->
-            (existing.parent as? ViewGroup)?.removeView(existing)
-            return existing
-        }
-
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(true)
-
-        val newWebView = object : WebView(carContext.applicationContext) {
-            override fun onWindowVisibilityChanged(visibility: Int) {
-                super.onWindowVisibilityChanged(View.VISIBLE)
-            }
-        }.apply {
-            setBackgroundColor(Color.BLACK)
-            visibility = View.INVISIBLE
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.databaseEnabled = true
-            settings.mediaPlaybackRequiresUserGesture = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            settings.loadWithOverviewMode = (mode != PlayerMode.IPTV)
-            settings.useWideViewPort = (mode != PlayerMode.IPTV)
-            settings.builtInZoomControls = (mode != PlayerMode.IPTV)
-            settings.displayZoomControls = false
-            settings.cacheMode = WebSettings.LOAD_DEFAULT
-            settings.userAgentString =
-                "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-
-            cookieManager.setAcceptThirdPartyCookies(this, true)
-
-            webViewClient = object : WebViewClient() {
-                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                    super.onPageStarted(view, url, favicon)
-                    if (presentation?.hasCustomView() != true) {
-                        view?.visibility = View.INVISIBLE
-                    }
-                    view?.scrollTo(0, 0)
-                    if (url != null && url != "about:blank") {
-                        currentUrl = url
-                    }
-                    view?.evaluateJavascript(antiPauseJs, null)
-                }
-
-                override fun onPageCommitVisible(view: WebView?, url: String?) {
-                    super.onPageCommitVisible(view, url)
-                    if (presentation?.hasCustomView() != true && url != "about:blank") {
-                        view?.visibility = View.VISIBLE
-                    }
-                    view?.evaluateJavascript(antiPauseJs, null)
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    if (presentation?.hasCustomView() != true && url != "about:blank") {
-                        view?.visibility = View.VISIBLE
-                    }
-                    if (url != null && url != "about:blank") {
-                        currentUrl = url
-                    }
-                    view?.evaluateJavascript(antiPauseJs, null)
-                }
-            }
-
-            webChromeClient = object : WebChromeClient() {
-                override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
-                    if (view == null) return
-                    presentation?.showCustomView(view, callback) ?: callback?.onCustomViewHidden()
-                }
-
-                override fun onHideCustomView() {
-                    presentation?.exitFullScreen()
-                }
-            }
-        }
-
-        persistentWebView = newWebView
-        return newWebView
-    }
-
-    private val surfaceCallback = object : SurfaceCallback {
-        override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
-            if (isClosing) return
-            val surface = surfaceContainer.surface ?: return
-            val width = surfaceContainer.width
-            val height = surfaceContainer.height
-            val dpi = surfaceContainer.dpi
-
-            if (width <= 0 || height <= 0) return
-
-            detachDisplayOnly()
-            releaseBackgroundSurface()
-            requestPersistentAudioFocus()
-
-            val isFirstInit = (persistentWebView == null)
-            val webView = getOrCreateWebView()
-
-            val targetAfterSearch = pendingUrl
-            pendingUrl = null
-
-            val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
-            virtualDisplay = displayManager.createVirtualDisplay(
-                "AutoVideoDisplay",
-                width,
-                height,
-                dpi,
-                surface,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
-            )
-
-            virtualDisplay?.display?.let { display ->
-                presentation = VideoPresentation(carContext, display, webView)
-                presentation?.show()
-
-                if (isFirstInit) {
-                    if (mode == PlayerMode.IPTV) {
-                        webView.loadDataWithBaseURL(
-                            "
+            focusRequest?.let { audioManager.abandonAudioFocus
