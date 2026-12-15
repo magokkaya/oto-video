@@ -107,36 +107,56 @@ class VideoPlayerScreen(
         <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.13/dist/hls.min.js"></script>
         <style>
             * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-tap-highlight-color: transparent; }
-            html, body { width: 100%; height: 100%; background: #000; color: #fff; font-family: system-ui, sans-serif; overflow: hidden; }
+            html, body { width: 100%; height: 100%; background: #000; color: #fff; font-family: system-ui, -apple-system, sans-serif; overflow: hidden; }
             #vid { position: fixed; inset: 0; width: 100vw; height: 100vh; object-fit: contain; background: #000; }
             #titlePill {
-                position: fixed; top: 14px; left: 16px;
-                background: rgba(15, 18, 26, 0.75);
+                position: fixed; top: 14px; right: 16px;
+                background: rgba(15, 18, 26, 0.78);
+                border: 1px solid rgba(255,255,255,0.14);
                 padding: 6px 14px; border-radius: 10px;
-                font-size: 14px; font-weight: 700;
-                pointer-events: none; transition: opacity 0.3s;
+                font-size: 13px; font-weight: 700;
+                pointer-events: none; transition: opacity 0.3s; z-index: 15;
             }
-            #drawer {
-                position: fixed; inset: 0;
-                background: rgba(8, 10, 16, 0.9);
-                display: none; flex-direction: column;
-                padding: 58px 20px 16px 20px; z-index: 20;
+            #leftDrawer {
+                position: fixed; top: 0; left: 0; bottom: 0; width: 250px;
+                background: rgba(11, 14, 22, 0.94);
+                border-right: 1px solid rgba(255,255,255,0.14);
+                display: flex; flex-direction: column;
+                padding: 54px 10px 12px 10px;
+                z-index: 25;
+                transition: transform 0.2s ease;
             }
-            #drawer.open { display: flex; }
-            #grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; overflow-y: auto; flex: 1; }
-            .ch {
-                background: #181d2a; color: #f3f4f6;
-                border: 1px solid rgba(255,255,255,0.12);
-                border-radius: 12px; padding: 14px 10px;
-                font-size: 15px; font-weight: 700; text-align: center;
+            #leftDrawer.closed { transform: translateX(-100%); }
+            #drawerHeader {
+                font-size: 12px; font-weight: 700; color: #9ca3af;
+                padding: 0 6px 8px 6px; border-bottom: 1px solid rgba(255,255,255,0.1);
+                margin-bottom: 8px; display: flex; justify-content: space-between;
             }
-            .ch.active { background: #1d4ed8; border-color: #93c5fd; color: #fff; }
+            #channelList {
+                flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+                padding-right: 2px;
+            }
+            .row {
+                width: 100%; text-align: left;
+                background: #171c28; color: #f3f4f6;
+                border: 1px solid rgba(255,255,255,0.08);
+                border-radius: 10px; padding: 11px 12px;
+                font-size: 14px; font-weight: 600;
+                display: flex; align-items: center; justify-content: space-between;
+                flex-shrink: 0;
+            }
+            .row.active { background: #1d4ed8; border-color: #93c5fd; color: #fff; font-weight: 700; }
+            .num { color: #9ca3af; font-size: 12px; margin-right: 8px; }
+            .row.active .num { color: #dbeafe; }
         </style>
         </head>
         <body>
             <video id="vid" autoplay playsinline onclick="toggleDrawer()"></video>
             <div id="titlePill">TRT 1</div>
-            <div id="drawer" onclick="toggleDrawer()"><div id="grid"></div></div>
+            <div id="leftDrawer">
+                <div id="drawerHeader"><span>KANAL LİSTESİ</span><span id="chCount">16</span></div>
+                <div id="channelList"></div>
+            </div>
         <script>
             let channels = [
                 { name: "TRT 1", url: "https://tv-trt1.medya.trt.com.tr/master.m3u8" },
@@ -146,15 +166,20 @@ class VideoPlayerScreen(
                 { name: "TRT Belgesel", url: "https://tv-trtbelgesel.medya.trt.com.tr/master.m3u8" },
                 { name: "TRT Çocuk", url: "https://tv-trtcocuk.medya.trt.com.tr/master.m3u8" },
                 { name: "TRT Müzik", url: "https://tv-trtmuzik.medya.trt.com.tr/master.m3u8" },
+                { name: "TRT Türk", url: "https://tv-trtturk.medya.trt.com.tr/master.m3u8" },
                 { name: "Habertürk", url: "https://ciner-live.daioncdn.net/haberturktv/haberturktv.m3u8" },
                 { name: "Bloomberg HT", url: "https://ciner-live.daioncdn.net/bloomberght/bloomberght.m3u8" },
                 { name: "Halk TV", url: "https://halktv-live.daioncdn.net/halktv/halktv.m3u8" },
                 { name: "Sözcü TV", url: "https://szctv-live.daioncdn.net/szctv/szctv.m3u8" },
-                { name: "CNBC-e", url: "https://cnbce-live.daioncdn.net/cnbce/cnbce.m3u8" }
+                { name: "CNBC-e", url: "https://cnbce-live.daioncdn.net/cnbce/cnbce.m3u8" },
+                { name: "KRT TV", url: "https://krttv-live.daioncdn.net/krttv/krttv.m3u8" },
+                { name: "Flash Haber", url: "https://flashhaber-live.daioncdn.net/flashhaber/flashhaber.m3u8" },
+                { name: "Ulusal Kanal", url: "https://ulusalkanal-live.daioncdn.net/ulusalkanal/ulusalkanal.m3u8" }
             ];
             let activeIdx = 0, hls = null, pillTimer = null;
             const video = document.getElementById('vid');
-            const drawer = document.getElementById('drawer');
+            const drawer = document.getElementById('leftDrawer');
+            const listEl = document.getElementById('channelList');
             const titlePill = document.getElementById('titlePill');
 
             function showPill(text) {
@@ -164,26 +189,38 @@ class VideoPlayerScreen(
                 pillTimer = setTimeout(() => { titlePill.style.opacity = '0'; }, 3500);
             }
 
-            function renderGrid() {
-                const grid = document.getElementById('grid');
-                grid.innerHTML = '';
+            function renderList() {
+                document.getElementById('chCount').textContent = channels.length;
+                listEl.innerHTML = '';
                 channels.forEach((ch, idx) => {
                     const btn = document.createElement('button');
-                    btn.className = 'ch' + (idx === activeIdx ? ' active' : '');
-                    btn.textContent = ch.name;
-                    btn.onclick = (e) => { e.stopPropagation(); drawer.classList.remove('open'); playChannel(idx); };
-                    grid.appendChild(btn);
+                    btn.className = 'row' + (idx === activeIdx ? ' active' : '');
+                    btn.innerHTML = '<span><span class="num">' + (idx + 1) + '.</span>' + ch.name + '</span>';
+                    btn.onclick = (e) => {
+                        e.stopPropagation();
+                        playChannel(idx);
+                        drawer.classList.add('closed');
+                    };
+                    listEl.appendChild(btn);
                 });
             }
 
-            window.toggleDrawer = function() { drawer.classList.toggle('open'); };
+            window.toggleDrawer = function() {
+                drawer.classList.toggle('closed');
+            };
+
+            window.scrollChannelList = function(dy) {
+                if (!drawer.classList.contains('closed')) {
+                    listEl.scrollTop += dy;
+                }
+            };
 
             function playChannel(idx) {
                 activeIdx = idx;
                 const ch = channels[idx];
                 if (!ch) return;
                 showPill(ch.name + ' • Yükleniyor...');
-                renderGrid();
+                renderList();
                 if (hls) { hls.destroy(); hls = null; }
 
                 if (video.canPlayType('application/vnd.apple.mpegurl')) {
@@ -204,6 +241,7 @@ class VideoPlayerScreen(
 
             window.loadExternalM3u = function(m3uUrl) {
                 showPill('Liste yükleniyor...');
+                drawer.classList.remove('closed');
                 fetch(m3uUrl).then(r => r.text()).then(txt => {
                     const res = [];
                     let name = '';
@@ -221,7 +259,7 @@ class VideoPlayerScreen(
                 }).catch(() => showPill('M3U yüklenemedi'));
             };
 
-            renderGrid();
+            renderList();
             playChannel(0);
         </script>
         </body>
@@ -301,7 +339,7 @@ class VideoPlayerScreen(
         bgImageReader = null
     }
 
-    private fun getOrCreateWebView(): WebView {
+    private fun getOrCreateWebView(surfaceWidth: Int): WebView {
         persistentWebView?.let { existing ->
             (existing.parent as? ViewGroup)?.removeView(existing)
             return existing
@@ -322,10 +360,24 @@ class VideoPlayerScreen(
             settings.databaseEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            settings.loadWithOverviewMode = (mode != PlayerMode.IPTV)
-            settings.useWideViewPort = (mode != PlayerMode.IPTV)
-            settings.builtInZoomControls = (mode != PlayerMode.IPTV)
-            settings.displayZoomControls = false
+
+            if (mode == PlayerMode.IPTV) {
+                settings.loadWithOverviewMode = false
+                settings.useWideViewPort = false
+                settings.builtInZoomControls = false
+                settings.textZoom = 100
+                setInitialScale(100)
+            } else {
+                // YouTube ve Tarayici icin arac ekranina sigdirma olcegi
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
+                settings.textZoom = 85
+                val targetScale = ((surfaceWidth / 960f) * 100).toInt().coerceIn(55, 95)
+                setInitialScale(targetScale)
+            }
+
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.userAgentString =
                 "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -385,7 +437,7 @@ class VideoPlayerScreen(
             acquireCarAudioFocus()
 
             val isFirstInit = (persistentWebView == null)
-            val webView = getOrCreateWebView()
+            val webView = getOrCreateWebView(width)
             val targetAfterSearch = pendingUrl
             pendingUrl = null
 
@@ -427,7 +479,12 @@ class VideoPlayerScreen(
         }
 
         override fun onScroll(distanceX: Float, distanceY: Float) {
-            if (!isClosing) presentation?.sendScroll(distanceX, distanceY)
+            if (isClosing) return
+            if (mode == PlayerMode.IPTV) {
+                persistentWebView?.evaluateJavascript("window.scrollChannelList && window.scrollChannelList(${distanceY.toInt()});", null)
+            } else {
+                presentation?.sendScroll(distanceX, distanceY)
+            }
         }
 
         override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
