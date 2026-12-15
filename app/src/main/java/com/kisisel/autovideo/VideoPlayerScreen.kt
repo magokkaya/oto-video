@@ -10,6 +10,7 @@ import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -19,6 +20,7 @@ import android.hardware.display.VirtualDisplay
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.ImageReader
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -388,6 +390,12 @@ class VideoPlayerScreen(
 
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: VideoPresentation? = null
+
+    // AVM kamerasi acildiginda WebView'in render yuzeyini kaybetmemesi icin arka plan tutucu
+    private var bgImageReader: ImageReader? = null
+    private var bgVirtualDisplay: VirtualDisplay? = null
+    private var bgPresentation: VideoPresentation? = null
+
     private var persistentWebView: WebView? = null
     private var currentUrl: String = if (isBrowserMode) "https://www.google.com" else "https://m.youtube.com"
     private var pendingUrl: String? = null
@@ -395,7 +403,6 @@ class VideoPlayerScreen(
     private val mainHandler = Handler(Looper.getMainLooper())
     private var focusRequest: AudioFocusRequest? = null
 
-    // Sayfa gizlense dahi (AVM kamerasi acildiginda) YouTube/HTML5 videonun durmasini engelleyen script
     private val antiPauseJs = """
         (function() {
             if (window.__otoAntiPauseInstalled) return;
@@ -490,6 +497,42 @@ class VideoPlayerScreen(
         )
     }
 
+    // Arac yuzeyi yok edildiginde (sinyal/AVM acildiginda) WebView'i aninda arka plan yuzeyine aktarir
+    private fun attachToBackgroundSurface() {
+        val wv = persistentWebView ?: return
+        if (isClosing) return
+
+        releaseBackgroundSurface()
+
+        val reader = ImageReader.newInstance(2, 2, PixelFormat.RGBA_8888, 2)
+        bgImageReader = reader
+
+        val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
+        bgVirtualDisplay = displayManager.createVirtualDisplay(
+            "AutoVideoBgHold",
+            2,
+            2,
+            160,
+            reader.surface,
+            DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
+        )
+
+        bgVirtualDisplay?.display?.let { display ->
+            bgPresentation = VideoPresentation(carContext, display, wv)
+            bgPresentation?.show()
+        }
+    }
+
+    private fun releaseBackgroundSurface() {
+        bgPresentation?.detachWebView()
+        bgPresentation?.dismiss()
+        bgPresentation = null
+        bgVirtualDisplay?.release()
+        bgVirtualDisplay = null
+        bgImageReader?.close()
+        bgImageReader = null
+    }
+
     private fun getOrCreateWebView(): WebView {
         persistentWebView?.let { existing ->
             (existing.parent as? ViewGroup)?.removeView(existing)
@@ -501,7 +544,6 @@ class VideoPlayerScreen(
 
         val newWebView = object : WebView(carContext.applicationContext) {
             override fun onWindowVisibilityChanged(visibility: Int) {
-                // Pencere gizlense bile Chromium motoruna her zaman VISIBLE sinyali gonder
                 super.onWindowVisibilityChanged(View.VISIBLE)
             }
         }.apply {
@@ -581,6 +623,7 @@ class VideoPlayerScreen(
             if (width <= 0 || height <= 0) return
 
             detachDisplayOnly()
+            releaseBackgroundSurface()
             requestPersistentAudioFocus()
 
             val isFirstInit = (persistentWebView == null)
@@ -631,12 +674,16 @@ class VideoPlayerScreen(
         }
 
         override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
-            // Sinyal / AVM kamerasi acildiginda WebView'i uyutmadan yuzeyi ayir ve arka planda canli tut
+            // 1. Once arka plan tutucu yuzeyi hazirla ve WebView'i hic yuzeysiz birakmadan oraya tasi
+            if (!isClosing && persistentWebView != null) {
+                attachToBackgroundSurface()
+            }
+            // 2. Sonra kapanan arac ekranini serbest birak
             detachDisplayOnly()
             if (!isClosing) {
                 keepWebViewAlive()
-                mainHandler.postDelayed({ if (!isClosing) keepWebViewAlive() }, 120)
-                mainHandler.postDelayed({ if (!isClosing) keepWebViewAlive() }, 400)
+                mainHandler.postDelayed({ if (!isClosing) keepWebViewAlive() }, 100)
+                mainHandler.postDelayed({ if (!isClosing) keepWebViewAlive() }, 350)
             }
         }
     }
@@ -685,6 +732,7 @@ class VideoPlayerScreen(
         isClosing = true
         abandonAudioFocus()
         carContext.getCarService(AppManager::class.java).setSurfaceCallback(null)
+        releaseBackgroundSurface()
         detachDisplayOnly()
         destroyPersistentWebView()
         if (popScreen) {
