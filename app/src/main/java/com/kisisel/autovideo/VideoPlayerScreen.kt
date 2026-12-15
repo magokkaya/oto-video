@@ -99,6 +99,23 @@ class VideoPlayerScreen(
         })();
     """.trimIndent()
 
+    private val fitViewportJs = """
+        (function() {
+            var meta = document.querySelector('meta[name="viewport"]');
+            if (!meta) {
+                meta = document.createElement('meta');
+                meta.name = 'viewport';
+                document.head.appendChild(meta);
+            }
+            meta.content = 'width=1024, initial-scale=0.78, maximum-scale=2.0, user-scalable=yes';
+            document.documentElement.style.overflowX = 'hidden';
+            if (document.body) {
+                document.body.style.margin = '0';
+                document.body.style.overflowX = 'hidden';
+            }
+        })();
+    """.trimIndent()
+
     private fun buildIptvHtml(): String = """
         <!DOCTYPE html>
         <html lang="tr">
@@ -213,14 +230,9 @@ class VideoPlayerScreen(
                 });
             }
 
-            window.toggleDrawer = function() {
-                drawer.classList.toggle('closed');
-            };
-
+            window.toggleDrawer = function() { drawer.classList.toggle('closed'); };
             window.scrollChannelList = function(dy) {
-                if (!drawer.classList.contains('closed')) {
-                    listEl.scrollTop += dy;
-                }
+                if (!drawer.classList.contains('closed')) listEl.scrollTop += dy;
             };
 
             function playNativeFallback(ch) {
@@ -236,29 +248,17 @@ class VideoPlayerScreen(
                 if (!ch) return;
                 showPill(ch.name + ' • Bağlanıyor...');
                 renderList();
-
                 if (hls) { hls.destroy(); hls = null; }
                 video.removeAttribute('src');
                 video.load();
 
                 if (window.Hls && Hls.isSupported()) {
-                    hls = new Hls({
-                        maxBufferLength: 15,
-                        liveSyncDurationCount: 3,
-                        enableWorker: true
-                    });
+                    hls = new Hls({ maxBufferLength: 15, liveSyncDurationCount: 3, enableWorker: true });
                     hls.loadSource(ch.url);
                     hls.attachMedia(video);
-                    hls.on(Hls.Events.MANIFEST_PARSED, function() {
-                        showPill(ch.name);
-                        video.play().catch(() => {});
-                    });
+                    hls.on(Hls.Events.MANIFEST_PARSED, function() { showPill(ch.name); video.play().catch(() => {}); });
                     hls.on(Hls.Events.ERROR, function(e, d) {
-                        if (d.fatal) {
-                            hls.destroy();
-                            hls = null;
-                            playNativeFallback(ch);
-                        }
+                        if (d.fatal) { hls.destroy(); hls = null; playNativeFallback(ch); }
                     });
                 } else {
                     playNativeFallback(ch);
@@ -290,7 +290,6 @@ class VideoPlayerScreen(
                 }).catch(() => showPill('M3U yüklenemedi'));
             };
 
-            // Arka planda acik kaynakli Turkiye M3U listesinden ATV, Kanal D, Beyaz TV vb. kanallari ekle
             fetch('https://iptv-org.github.io/iptv/countries/tr.m3u')
                 .then(r => r.text())
                 .then(txt => {
@@ -408,15 +407,26 @@ class VideoPlayerScreen(
             settings.databaseEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-            settings.loadWithOverviewMode = true
-            settings.useWideViewPort = true
-            settings.builtInZoomControls = (mode != PlayerMode.IPTV)
-            settings.displayZoomControls = false
-            settings.textZoom = 100
-            setInitialScale(0)
+
+            if (mode == PlayerMode.IPTV) {
+                settings.loadWithOverviewMode = false
+                settings.useWideViewPort = false
+                settings.builtInZoomControls = false
+                settings.textZoom = 100
+                setInitialScale(100)
+            } else {
+                // Masaustu tablet genisligi (1024px) ve %50 metin/eleman olcegi ile ekrana tam sigdir
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
+                settings.textZoom = 52
+                setInitialScale(78)
+            }
+
             settings.cacheMode = WebSettings.LOAD_DEFAULT
             settings.userAgentString =
-                "Mozilla/5.0 (Linux; Android 13; SM-G991B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+                "Mozilla/5.0 (Linux; Android 13; Pixel Tablet) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
 
             cookieManager.setAcceptThirdPartyCookies(this, true)
 
@@ -433,6 +443,7 @@ class VideoPlayerScreen(
                     super.onPageCommitVisible(view, url)
                     if (presentation?.hasCustomView() != true && url != "about:blank") view?.visibility = View.VISIBLE
                     view?.evaluateJavascript(antiPauseJs, null)
+                    if (mode != PlayerMode.IPTV) view?.evaluateJavascript(fitViewportJs, null)
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {
@@ -440,6 +451,7 @@ class VideoPlayerScreen(
                     if (presentation?.hasCustomView() != true && url != "about:blank") view?.visibility = View.VISIBLE
                     if (url != null && url != "about:blank") currentUrl = url
                     view?.evaluateJavascript(antiPauseJs, null)
+                    if (mode != PlayerMode.IPTV) view?.evaluateJavascript(fitViewportJs, null)
                 }
             }
 
@@ -476,13 +488,12 @@ class VideoPlayerScreen(
             val targetAfterSearch = pendingUrl
             pendingUrl = null
 
-            // Sabit 160 DPI (DENSITY_MEDIUM) kullanarak YouTube ve Tarayici bozulmalarini onle
             val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager
             virtualDisplay = displayManager.createVirtualDisplay(
                 "AutoVideoDisplay",
                 width,
                 height,
-                DisplayMetrics.DENSITY_MEDIUM,
+                DisplayMetrics.DENSITY_LOW,
                 surface,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY
             )
@@ -706,7 +717,11 @@ class VideoPlayerScreen(
 
         override fun onCreate(savedInstanceState: Bundle?) {
             super.onCreate(savedInstanceState)
-            rootContainer = FrameLayout(context).apply { setBackgroundColor(Color.BLACK) }
+            window?.setDecorFitsSystemWindows(false)
+            rootContainer = FrameLayout(context).apply {
+                setBackgroundColor(Color.BLACK)
+                setPadding(0, 0, 0, 0)
+            }
             (webView.parent as? ViewGroup)?.removeView(webView)
             rootContainer.addView(webView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             setContentView(rootContainer)
